@@ -1,0 +1,275 @@
+//! 菜单、通知和命令行的中英文文案。窗口文案在前端，键名各自独立。
+
+use crate::model::{Link, Service};
+use crate::select::Reason;
+use crate::view::FailReason;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+macro_rules! texts {
+    ($($key:ident: $zh:literal, $en:literal;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum T { $($key),* }
+        impl Lang {
+            pub fn t(self, key: T) -> &'static str {
+                match (self, key) { $((Lang::Zh, T::$key) => $zh, (Lang::En, T::$key) => $en,)* }
+            }
+        }
+        #[cfg(test)]
+        const ALL: &[T] = &[$(T::$key),*];
+    };
+}
+
+texts! {
+    OpenScreen: "打开屏幕共享", "Open Screen Sharing";
+    Opening: "正在打开…", "Opening…";
+    OpenWhenReady: "接好后自动打开", "Open When Connected";
+    OpenWhenWired: "插线后自动打开", "Open When Plugged In";
+    Waiting: "正在等待，点此取消", "Waiting, Click to Cancel";
+    ReturnToScreen: "回到屏幕共享", "Return to Screen Sharing";
+    SwitchToWired: "改用有线", "Switch to Wired";
+    SearchAgain: "重新查找", "Search Again";
+    TryAgain: "再试一次", "Try Again";
+    WhichOne: "选是哪一台…", "Choose Which Mac…";
+    ShowReason: "查看原因…", "Show Reason…";
+    CopyAddress: "复制地址", "Copy Address";
+    SshTerminal: "SSH 终端", "SSH Terminal";
+    SharedFolders: "共享文件夹", "Shared Folders";
+    Route: "线路", "Route";
+    More: "更多", "More";
+    Automatic: "自动选择", "Automatic";
+    WiredOnly: "仅限有线", "Wired Only";
+    NotConnected: "未连接", "Not Connected";
+    AddDevice: "添加设备…", "Add Mac…";
+    ManageDevices: "管理设备…", "Manage Macs…";
+    Diagnose: "诊断…", "Diagnostics…";
+    Settings: "设置…", "Settings…";
+    Quit: "退出 VNCue", "Quit VNCue";
+    FindMac: "查找 Mac", "Find a Mac";
+    NeedsAccess: "需要本地网络权限", "Local Network Access Needed";
+    OpenSystemSettings: "去系统设置打开…", "Open System Settings…";
+    ReopenWindow: "重新打开管理窗口", "Reopen Window";
+    InUse: "使用中", "In Use";
+    HandedOff: "已交给系统", "Handed Off";
+    Offline: "离线", "Offline";
+    Identifying: "识别中", "Identifying";
+    NeedsAttention: "要处理", "Needs Attention";
+    WiredReady: "有线已接好", "Wired connection ready";
+    PickOne: "选一台", "Choose";
+    Open: "打开", "Open";
+    View: "查看", "View";
+    CliNoDevice: "还没有收藏设备。打开 VNCue 查找 Mac。", "No saved Macs yet. Open VNCue to find one.";
+    CliPick: "有多台，选一台：", "Several Macs match. Choose one:";
+    CliNoApp: "VNCue 没有响应。", "VNCue is not responding.";
+    LocalNetwork: "本地网络", "Local Network";
+    Edit: "编辑", "Edit";
+    Window: "窗口", "Window";
+}
+
+impl Lang {
+    pub fn link(self, link: Link) -> &'static str {
+        match (self, link) {
+            (Lang::Zh, Link::Usb) => "USB 直连",
+            (Lang::En, Link::Usb) => "USB Direct",
+            (Lang::Zh, Link::Thunderbolt) => "雷雳网桥",
+            (Lang::En, Link::Thunderbolt) => "Thunderbolt Bridge",
+            (Lang::Zh, Link::Ethernet) => "有线网",
+            (Lang::En, Link::Ethernet) => "Ethernet",
+            (_, Link::Wifi) => "Wi‑Fi",
+            (Lang::Zh, Link::Other) => "其他网络",
+            (Lang::En, Link::Other) => "Other Network",
+            (_, Link::Tailscale) => "Tailscale",
+        }
+    }
+
+    pub fn service(self, service: Service) -> &'static str {
+        match (self, service) {
+            (Lang::Zh, Service::Screen) => "屏幕共享",
+            (Lang::En, Service::Screen) => "Screen Sharing",
+            (_, Service::Ssh) => "SSH",
+            (Lang::Zh, Service::Files) => "共享文件夹",
+            (Lang::En, Service::Files) => "Shared Folders",
+        }
+    }
+
+    pub fn use_now(self, link: Link) -> String {
+        match self {
+            Lang::Zh => format!("现在用 {}", self.link(link)),
+            Lang::En => format!("Use {} Now", self.link(link)),
+        }
+    }
+
+    pub fn use_once(self, link: Link) -> String {
+        match self {
+            Lang::Zh => format!("这次用 {}", self.link(link)),
+            Lang::En => format!("Use {} This Time", self.link(link)),
+        }
+    }
+
+    pub fn use_link(self, link: Link) -> String {
+        match self {
+            Lang::Zh => format!("用 {}", self.link(link)),
+            Lang::En => format!("Use {}", self.link(link)),
+        }
+    }
+
+    pub fn continue_on(self, link: Link) -> String {
+        match self {
+            Lang::Zh => format!("用 {} 继续", self.link(link)),
+            Lang::En => format!("Continue on {}", self.link(link)),
+        }
+    }
+
+    pub fn all_macs(self, n: usize) -> String {
+        match self {
+            Lang::Zh => format!("全部 {n} 台"),
+            Lang::En => format!("All {n} Macs"),
+        }
+    }
+
+    pub fn ready(self, name: &str) -> String {
+        match self {
+            Lang::Zh => format!("{name} 已接好"),
+            Lang::En => format!("{name} is connected"),
+        }
+    }
+
+    pub fn many_ready(self, n: usize) -> String {
+        match self {
+            Lang::Zh => format!("{n} 台 Mac 已接好"),
+            Lang::En => format!("{n} Macs are connected"),
+        }
+    }
+
+    pub fn dropped(self, name: Option<&str>) -> String {
+        match (self, name) {
+            (Lang::Zh, Some(n)) => format!("{n} 断开了"),
+            (Lang::Zh, None) => "有线断开了".into(),
+            (Lang::En, Some(n)) => format!("{n} was disconnected"),
+            (Lang::En, None) => "Wired connection lost".into(),
+        }
+    }
+
+    pub fn not_ready(self, name: Option<&str>) -> String {
+        match (self, name) {
+            (Lang::Zh, Some(n)) => format!("{n} 的有线还没准备好"),
+            (Lang::Zh, None) => "有线还没准备好".into(),
+            (Lang::En, Some(n)) => format!("{n}: wired connection not ready"),
+            (Lang::En, None) => "Wired connection not ready".into(),
+        }
+    }
+
+    pub fn needs_attention(self, name: &str) -> String {
+        match self {
+            Lang::Zh => format!("{name} 要处理"),
+            Lang::En => format!("{name} needs attention"),
+        }
+    }
+
+    pub fn handed_to(self, device: &str, link: Link) -> String {
+        match self {
+            Lang::Zh => format!("{device}，已交给系统应用（{}）", self.link(link)),
+            Lang::En => format!("{device}: handed off to the system app ({})", self.link(link)),
+        }
+    }
+
+    pub fn not_found(self, name: &str) -> String {
+        match self {
+            Lang::Zh => format!("没有名称包含“{name}”的设备。"),
+            Lang::En => format!("No Mac matches “{name}”."),
+        }
+    }
+
+    pub fn failure(self, service: Service, reason: FailReason) -> String {
+        let s = self.service(service);
+        match self {
+            Lang::Zh => match reason {
+                FailReason::AppFailed => format!("{s}没有打开"),
+                FailReason::ServiceOff => format!("对方没有打开{s}"),
+                FailReason::Silent => "对方没有回应".into(),
+                FailReason::WireTimeout => "有线还没准备好".into(),
+                FailReason::NoRoute => "没有可用线路".into(),
+                FailReason::NeedsWire => "没插线".into(),
+                FailReason::ChosenDown => "指定的线路不可用".into(),
+                FailReason::ManualOnly => "只有 IPv6 链路本地地址，请复制地址后手动连接".into(),
+                FailReason::IdentityUnknown => "有同名设备，请先选是哪一台".into(),
+                FailReason::IdentityChanged => "SSH 指纹和保存的不一样，请先核对".into(),
+                FailReason::Canceled => "已取消".into(),
+            },
+            Lang::En => match reason {
+                FailReason::AppFailed => format!("{s} didn’t open"),
+                FailReason::ServiceOff => format!("{s} is off on the other Mac"),
+                FailReason::Silent => "The other Mac didn’t respond".into(),
+                FailReason::WireTimeout => "Wired connection not ready".into(),
+                FailReason::NoRoute => "No route available".into(),
+                FailReason::NeedsWire => "No cable connected".into(),
+                FailReason::ChosenDown => "The selected route is unavailable".into(),
+                FailReason::ManualOnly => "Only a link-local IPv6 address is available. Copy it and connect manually".into(),
+                FailReason::IdentityUnknown => "Several Macs share this name. Choose yours first".into(),
+                FailReason::IdentityChanged => "The SSH fingerprint doesn’t match the saved one".into(),
+                FailReason::Canceled => "Canceled".into(),
+            },
+        }
+    }
+
+    pub fn reason(self, reason: Reason) -> &'static str {
+        match (self, reason) {
+            (Lang::Zh, Reason::Direct) => "已选有线，直连优先",
+            (Lang::En, Reason::Direct) => "Wired: direct link comes first",
+            (Lang::Zh, Reason::Wired) => "已选有线，没有直连",
+            (Lang::En, Reason::Wired) => "Wired: no direct link",
+            (Lang::Zh, Reason::WifiNoWire) => "已选 Wi‑Fi，没有插线",
+            (Lang::En, Reason::WifiNoWire) => "Wi‑Fi: no cable connected",
+            (Lang::Zh, Reason::WifiWireDown) => "已选 Wi‑Fi，有线不通",
+            (Lang::En, Reason::WifiWireDown) => "Wi‑Fi: wired link is down",
+            (Lang::Zh, Reason::Tailscale) => "已选 Tailscale，局域网不可用",
+            (Lang::En, Reason::Tailscale) => "Tailscale: local network unavailable",
+            (Lang::Zh, Reason::OtherNetwork) => "已选其他网络，类型无法确认",
+            (Lang::En, Reason::OtherNetwork) => "Other network: type unknown",
+            (Lang::Zh, Reason::Chosen) => "你指定的线路",
+            (Lang::En, Reason::Chosen) => "Route chosen by you",
+            (Lang::Zh, Reason::Identifying) => "正在识别线路",
+            (Lang::En, Reason::Identifying) => "Identifying routes",
+            (Lang::Zh, Reason::NeedsWire) => "仅限有线，没有插线",
+            (Lang::En, Reason::NeedsWire) => "Wired only: no cable connected",
+            (Lang::Zh, Reason::ChosenDown) => "指定的线路不可用",
+            (Lang::En, Reason::ChosenDown) => "The selected route is unavailable",
+            (Lang::Zh, Reason::ServiceSilent) => "找到了对方，但没回应",
+            (Lang::En, Reason::ServiceSilent) => "Found, but not responding",
+            (Lang::Zh, Reason::NoPath) => "没有可用线路",
+            (Lang::En, Reason::NoPath) => "No route available",
+        }
+    }
+}
+
+pub fn format_ms(ms: f64) -> String {
+    if ms < 1.0 { "<1 ms".into() } else { format!("{} ms", ms.round() as u64) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_exists_in_both_languages() {
+        for key in ALL {
+            let (zh, en) = (Lang::Zh.t(*key), Lang::En.t(*key));
+            assert!(!zh.is_empty() && !en.is_empty());
+            assert!(en.is_ascii() || en.contains(['…', '’']), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn latency_reads_naturally() {
+        assert_eq!(format_ms(0.4), "<1 ms");
+        assert_eq!(format_ms(45.6), "46 ms");
+    }
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>用来发现附近的 Mac。 VNCue uses the local network to find Macs near you.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_rfb._tcp</string>
+    <string>_ssh._tcp</string>
+    <string>_smb._tcp</string>
+  </array>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh_CN</string>
+    <string>en</string>
+  </array>
+</dict>
+</plist>

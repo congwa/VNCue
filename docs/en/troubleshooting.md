@@ -1,0 +1,52 @@
+# Troubleshooting
+
+[简体中文](../troubleshooting.md)
+
+## macOS says it cannot open VNCue
+
+This build has not been notarized by Apple. Once you are sure it came from this repository, open System Settings › Privacy & Security, find VNCue near the bottom and click Open Anyway.
+
+## The other Mac is not found
+
+1. On the other Mac, check that Screen Sharing is on in System Settings › General › Sharing, and that it is awake.
+2. On this Mac, check that VNCue is on in System Settings › Privacy & Security › Local Network.
+3. Both Macs must be on the same network or joined by a cable. Guest networks often block devices from reaching each other.
+4. If it still does not appear, add it by host name, for example `mac-mini.local`.
+
+## A cable is connected but Wi-Fi is used
+
+- A new link needs a moment to get an address. The dots in the icon light up while VNCue waits.
+- An open session does not change route. End it, then choose Switch to Wired.
+- If Diagnostics shows no cable, try one that carries data. Some cables only charge.
+- When the wait runs out, you can keep waiting or use Wi-Fi. Change the time in Settings › Advanced.
+
+## Screen Sharing does not open
+
+| What you see | What to do |
+|---|---|
+| Screen Sharing is off on the other Mac | Turn it on in that Mac's Sharing settings and try again |
+| It connects but login fails | Check the account, and that it is listed under Allow access for |
+| High performance is unavailable | Use standard mode. High performance allows one session at a time and needs UDP 5900–5902 |
+
+You can also copy the address, press <kbd>⌘K</kbd> in Finder and paste it there.
+
+## SSH says the host identity changed
+
+This happens after a reinstall or a new computer. Check the fingerprint on the other Mac itself before you change `known_hosts`. VNCue never edits it for you.
+
+## Nothing opens when I plug in
+
+All of these must be true: Open when plugged in is on for that Mac, its SSH fingerprint is verified, your screen is unlocked and no session is active. Starting VNCue, waking the Mac or closing the window yourself does not count as plugging in.
+
+## The shortcut does nothing
+
+Another app may be using it. Choose a different one in Settings.
+
+## `vncue` is not found or does not respond
+
+- Not found: install it again in Settings › Advanced. If it is in `~/.local/bin`, add that folder to your `PATH`.
+- Exit code 3: open VNCue and try again.
+
+## Report a problem
+
+Export diagnostics from the Diagnostics page. Device names and full addresses are hidden by default. Attach the file to an [issue](https://github.com/congwa/VNCue/issues) with your macOS version and how the Macs are connected.

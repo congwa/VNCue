@@ -1,0 +1,274 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { App } from "./app";
+import { demoBridge, type Fake, scenes } from "./dev/demo";
+import { setBridge } from "./lib/bridge";
+
+async function open(scene: string, prepare?: (b: Fake) => void) {
+  const fake = demoBridge(scene);
+  prepare?.(fake);
+  setBridge(fake);
+  render(<App />);
+  await waitFor(() => expect(document.querySelector("main")).not.toBeNull());
+  return { fake, user: userEvent.setup() };
+}
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+describe("连接", () => {
+  it("一次点击就打开屏幕共享", async () => {
+    const { fake, user } = await open("wired");
+    await user.click(button("打开屏幕共享"));
+    expect(fake.sent).toEqual([{ type: "connect", device: "mac-mini", service: "screen", via: { kind: "best" } }]);
+  });
+
+  it("失败时说明原因并给出备选", async () => {
+    const { user, fake } = await open("failed");
+    expect(screen.getByText("对方没有打开屏幕共享")).toBeTruthy();
+    await user.click(button("复制地址"));
+    expect(fake.sent.at(-1)?.type).toBe("copyAddress");
+    expect(await screen.findByText("已复制")).toBeTruthy();
+  });
+
+  it("离线时不能打开终端，主按钮改为重新查找", async () => {
+    await open("offline");
+    expect((button("SSH 终端") as HTMLButtonElement).disabled).toBe(true);
+    expect(button("重新查找")).toBeTruthy();
+  });
+
+  it("同名设备由用户确认", async () => {
+    const { user, fake } = await open("identity");
+    await user.click(screen.getAllByRole("radio")[1]!);
+    await user.click(button("就是这台"));
+    expect(fake.sent).toEqual([{ type: "confirmIdentity", device: "mac-mini", host: "mac-mini-2.local" }]);
+  });
+});
+
+describe("首次使用", () => {
+  it("点了查找才开始", async () => {
+    const { user, fake } = await open("first");
+    expect(fake.sent).toEqual([]);
+    await user.click(button("查找"));
+    expect(fake.sent).toEqual([{ type: "startSearch" }]);
+    expect(await screen.findByText("正在查找")).toBeTruthy();
+  });
+
+  it("一次添加几台，星标是默认，然后指出菜单栏图标", async () => {
+    const { user, fake } = await open("list");
+    await user.click(screen.getByRole("checkbox", { name: /书房 iMac/ }));
+    await user.click(button("把 书房 iMac 设为默认"));
+    await user.click(button("添加 2 台"));
+    expect(fake.sent).toEqual([{ type: "addDevices", hosts: ["mac-mini.local", "study-imac.local"], default: "study-imac.local" }]);
+    expect(await screen.findByText("点这里就能连")).toBeTruthy();
+    for (const s of screen.getAllByRole("switch")) expect(s.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("没有权限时给出系统设置入口", async () => {
+    const { user, fake } = await open("denied");
+    await user.click(button("打开系统设置"));
+    expect(fake.sent).toEqual([{ type: "openPrivacySettings" }]);
+  });
+
+  it("手动添加出错时原处提示，输入保留", async () => {
+    const { user } = await open("denied", (b) => (b.fail = { type: "invalid", field: "host" }));
+    await user.click(button("手动添加"));
+    await user.type(screen.getByLabelText("主机名或地址"), "a b");
+    await user.click(button("添加"));
+    expect(await screen.findByText("主机名或地址不对")).toBeTruthy();
+    expect((screen.getByLabelText("主机名或地址") as HTMLInputElement).value).toBe("a b");
+  });
+});
+
+describe("编辑设备", () => {
+  const edit = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(button("更多"));
+    const input = screen.getByLabelText("名称");
+    await user.clear(input);
+    await user.type(input, name);
+  };
+
+  it("切到诊断再回来，草稿还在", async () => {
+    const { user, fake } = await open("wired");
+    await edit(user, "工作室");
+    await user.click(button("诊断"));
+    await user.click(button(/^我的 Mac mini/));
+    await user.click(button("更多"));
+    expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe("工作室");
+    await user.click(button("保存"));
+    expect(fake.snapshot().devices[0]!.config.name).toBe("工作室");
+    await waitFor(() => expect(fake.calls.at(-1)).toBe("dirty:false"));
+  });
+
+  it("别处改了别的字段时自动合并保存", async () => {
+    const { user, fake } = await open("wired");
+    await edit(user, "工作室");
+    act(() => fake.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, config: { ...d.config, rev: 5, sshUser: "sam" } })) })));
+    await user.click(button("保存"));
+    await waitFor(() => expect(fake.snapshot().devices[0]!.config).toMatchObject({ name: "工作室", sshUser: "sam" }));
+  });
+
+  it("同一字段冲突时让用户选", async () => {
+    const { user, fake } = await open("wired");
+    await edit(user, "工作室");
+    act(() => fake.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, config: { ...d.config, rev: 5, name: "别处的名称" } })) })));
+    await user.click(button("保存"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("名称在别处改过，留哪个？")).toBeTruthy();
+    await user.click(within(dialog).getByRole("radio", { name: /别处的名称/ }));
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(fake.snapshot().devices[0]!.config.name).toBe("别处的名称"));
+  });
+
+  it("关闭窗口前可以保存、放弃或取消", async () => {
+    const { user, fake } = await open("wired");
+    await edit(user, "工作室");
+    act(() => fake.push({ type: "askClose", quit: true }));
+    await user.click(await screen.findByRole("button", { name: "取消" }));
+    expect(fake.calls.filter((c) => c.startsWith("close"))).toEqual([]);
+    act(() => fake.push({ type: "askClose", quit: true }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(fake.calls).toContain("close:true"));
+    expect(fake.snapshot().devices[0]!.config.name).toBe("工作室");
+  });
+
+  it("移除前先确认", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("更多"));
+    await user.click(button("移除…"));
+    expect(fake.sent.some((c) => c.type === "remove")).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "移除" }));
+    expect(fake.sent.at(-1)).toEqual({ type: "remove", device: "mac-mini" });
+  });
+
+  it("指纹由用户核对后才保存", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("更多"));
+    await user.click(button("核对…"));
+    const same = await screen.findByRole("button", { name: "一样" });
+    expect((same as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect((same as HTMLButtonElement).disabled).toBe(false));
+    await user.click(same);
+    expect(fake.sent.at(-1)?.type).toBe("trustFingerprint");
+  });
+});
+
+describe("多台设备", () => {
+  it("卡片可直接打开，使用中的排在各自的卡片上", async () => {
+    const { user, fake } = await open("many");
+    const card = screen.getByRole("article", { name: "Mac Studio" });
+    await user.click(within(card).getByRole("button", { name: "打开" }));
+    expect(fake.sent[0]).toMatchObject({ type: "connect", device: "mac-studio" });
+    expect(screen.getAllByText("使用中")).toHaveLength(1);
+    expect(screen.getAllByText("已交给系统")).toHaveLength(1);
+  });
+
+  it("右键可以打开终端和诊断", async () => {
+    const { user, fake } = await open("many");
+    await user.pointer({ keys: "[MouseRight]", target: screen.getByRole("article", { name: "书房 iMac" }) });
+    await user.click(await screen.findByRole("menuitem", { name: "SSH 终端" }));
+    expect(fake.sent[0]).toMatchObject({ device: "study-imac", service: "ssh" });
+  });
+
+  it("离开诊断页或切换设备时停止上一台的采样", async () => {
+    const fake = demoBridge("many");
+    const watched: (string | null)[] = [];
+    const original = fake.run;
+    fake.run = async (c) => {
+      if (c.type === "watch") watched.push(c.device);
+      return original(c);
+    };
+    setBridge(fake);
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "诊断" }));
+    await user.click(await screen.findByRole("button", { name: /切换设备/ }));
+    await user.click(await screen.findByRole("menuitemradio", { name: /书房 iMac/ }));
+    await user.click(button("设置"));
+    expect(watched).toEqual([null, "mac-mini", "study-imac", null]);
+  });
+
+  it("移除到只剩一台时回到单台布局", async () => {
+    const { fake } = await open("many");
+    act(() => fake.update((s) => ({ ...s, devices: s.devices.slice(0, 1) })));
+    expect(button("回到屏幕共享")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "全部设备" })).toBeNull();
+  });
+});
+
+describe("诊断与导出", () => {
+  it("说明问题并建议改用 SSH", async () => {
+    const { user, fake } = await open("failed");
+    await user.click(button("诊断"));
+    await user.click(await screen.findByRole("button", { name: "改用 SSH" }));
+    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "ssh" });
+  });
+
+  it("导出前预览，默认不含地址和名称", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("诊断"));
+    await user.click(button("导出诊断"));
+    expect(await screen.findByText(/169\.254\.x\.x/)).toBeTruthy();
+    await user.click(screen.getByRole("checkbox"));
+    expect(await screen.findByText(/169\.254\.10\.2/)).toBeTruthy();
+    await user.click(button("存储…"));
+    expect(fake.calls).toContain("save:true");
+  });
+});
+
+describe("设置", () => {
+  it("保存失败回到原来的值，可以再试", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("设置"));
+    fake.fail = { type: "saveFailed" };
+    await user.click(screen.getByRole("switch", { name: "登录时启动" }));
+    expect(await screen.findByText("没有保存成功")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "登录时启动" }).getAttribute("aria-checked")).toBe("false");
+    await user.click(button("再试一次"));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "登录时启动" }).getAttribute("aria-checked")).toBe("true"));
+    expect(screen.queryByText("没有保存成功")).toBeNull();
+  });
+
+  it("快捷键冲突时原处提示", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("设置"));
+    fake.fail = { type: "shortcutTaken" };
+    await user.click(button(/^快捷键/));
+    await user.keyboard("{Alt>}{Meta>}k{/Meta}{/Alt}");
+    expect(await screen.findByText("已被占用，换一个")).toBeTruthy();
+    expect(fake.sent.at(-1)).toEqual({ type: "change", change: { key: "shortcut", value: "Alt+Super+KeyK" } });
+  });
+
+  it("切换语言后立即显示英文", async () => {
+    const { user } = await open("wired");
+    await user.click(button("设置"));
+    await user.click(button("高级"));
+    await user.click(screen.getByRole("combobox", { name: "语言" }));
+    await user.click(await screen.findByRole("option", { name: "English" }));
+    expect(await screen.findByRole("heading", { name: "Advanced" })).toBeTruthy();
+    expect(document.documentElement.lang).toBe("en");
+  });
+});
+
+it("每个示例场景都能显示，没有报错", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const name of Object.keys(scenes)) {
+    setBridge(demoBridge(name));
+    const view = render(<App />);
+    await waitFor(() => expect(document.querySelector("main")).not.toBeNull());
+    view.unmount();
+  }
+  expect(error).not.toHaveBeenCalled();
+  error.mockRestore();
+});
+
+it("连不上主进程时可以重试", async () => {
+  const fake = demoBridge("wired");
+  const attach = fake.attach;
+  fake.attach = async () => Promise.reject({ type: "notAllowed" });
+  setBridge(fake);
+  render(<App />);
+  const retry = await screen.findByRole("button", { name: /再试一次|Try Again/ });
+  fake.attach = attach;
+  await userEvent.click(retry);
+  expect(await screen.findByRole("button", { name: "打开屏幕共享" })).toBeTruthy();
+});
