@@ -14,18 +14,19 @@ use tokio::time::timeout;
 const LIMIT: Duration = Duration::from_secs(6);
 const ALIAS: &str = "vncue-check";
 
-/// 返回核实过的 `SHA256:` 指纹。
-pub async fn fingerprint(addr: IpAddr, port: u16) -> Option<String> {
+/// 返回核实过的 `SHA256:` 指纹。`ifindex` 用于只在某个接口上有效的地址。
+pub async fn fingerprint(addr: IpAddr, ifindex: u32, port: u16) -> Option<String> {
+    let host = scoped(addr, ifindex);
     let port = port.to_string();
     let scan = Command::new("/usr/bin/ssh-keyscan")
-        .args(["-T", "3", "-t", "ed25519,ecdsa,rsa", "-p", &port, &addr.to_string()])
+        .args(["-T", "3", "-t", "ed25519,ecdsa,rsa", "-p", &port, &host])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
     let scan = timeout(LIMIT, scan).await.ok()?.ok()?;
     let key = preferred_key(&String::from_utf8_lossy(&scan.stdout))?;
-    if !holds_key(addr, &port, &key).await {
+    if !holds_key(&host, &port, &key).await {
         return None;
     }
     hash(&key).await
@@ -47,7 +48,12 @@ fn preferred_key(text: &str) -> Option<String> {
         .map(|(k, body)| format!("{k} {body}"))
 }
 
-async fn holds_key(addr: IpAddr, port: &str, key: &str) -> bool {
+/// IPv6 链路本地地址要写明接口，否则系统会走默认接口。
+fn scoped(addr: IpAddr, ifindex: u32) -> String {
+    if vncue_core::model::is_link_local_v6(&addr) && ifindex != 0 { format!("{addr}%{ifindex}") } else { addr.to_string() }
+}
+
+async fn holds_key(host: &str, port: &str, key: &str) -> bool {
     let kind = key.split(' ').next().unwrap_or_default();
     let algorithms = if kind == "ssh-rsa" { "rsa-sha2-512,rsa-sha2-256" } else { kind };
     let Some(file) = KnownHosts::write(key) else { return false };
@@ -58,7 +64,7 @@ async fn holds_key(addr: IpAddr, port: &str, key: &str) -> bool {
         .args(["-o", &format!("HostKeyAlias={ALIAS}"), "-o", &format!("HostKeyAlgorithms={algorithms}")])
         .arg("-o")
         .arg(format!("UserKnownHostsFile={}", file.0.display()))
-        .args(["-l", ALIAS, "--", &addr.to_string()])
+        .args(["-l", ALIAS, "--", host])
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -110,6 +116,12 @@ async fn hash(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_local_addresses_name_their_interface() {
+        assert_eq!(scoped("fe80::1".parse().unwrap(), 4), "fe80::1%4");
+        assert_eq!(scoped("169.254.2.1".parse().unwrap(), 4), "169.254.2.1");
+    }
 
     #[test]
     fn picks_the_strongest_known_key() {

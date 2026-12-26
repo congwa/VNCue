@@ -42,7 +42,7 @@ fn main() {
         if r.key.service == Service::Ssh
             && let Some(addr) = r.addrs.iter().find(|a| a.is_ipv4())
         {
-            println!("指纹 {:?}", runtime.block_on(keyscan::fingerprint(*addr, r.port)));
+            println!("指纹 {:?}", runtime.block_on(keyscan::fingerprint(*addr, r.key.ifindex, r.port)));
         }
     }
     discovery.stop();

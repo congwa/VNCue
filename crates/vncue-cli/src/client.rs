@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use vncue_core::ipc::{Action, MAX_LINE, PROTOCOL, Reply, Request, Response};
 
 const START_LIMIT: Duration = Duration::from_secs(10);
-const REPLY_LIMIT: Duration = Duration::from_secs(60);
+const REPLY_LIMIT: Duration = Duration::from_secs(75);
 const UNAVAILABLE: &str = "VNCue is not responding. / VNCue 没有响应。";
 
 fn socket() -> Option<PathBuf> {

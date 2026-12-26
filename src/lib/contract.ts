@@ -14,6 +14,8 @@ export type DeviceIcon = "mini" | "imac" | "studio" | "laptop";
 
 export type Tailnet = { "kind": "node", id: string, name: string, } | { "kind": "address", address: string, };
 
+export type ChangedFingerprint = { fingerprint: string, address: string, };
+
 export type Device = { id: string, 
 /**
  * 编辑冲突检查用，每次修改加一。
@@ -30,7 +32,11 @@ instance: string | null,
 /**
  * `None` 表示跟随默认线路。
  */
-route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: number | null, sshFingerprint: string | null, share: string | null, tailnet: Tailnet | null, };
+route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: number | null, sshFingerprint: string | null, 
+/**
+ * 读到过与保存的不同的指纹，核对前不连接。重启后仍然有效。
+ */
+changedFingerprint: ChangedFingerprint | null, share: string | null, tailnet: Tailnet | null, };
 
 export type DeviceDraft = { name: string, route: RoutePolicy | null, isDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, };
 
@@ -74,6 +80,8 @@ export type RouteView = { link: Link, state: RouteState, latencyMs: number | nul
 
 export type IdentityCandidate = { host: string, name: string, link: Link | null, known: boolean, };
 
+export type ServiceFailure = { service: Service, reason: FailReason, };
+
 export type DeviceView = { config: Device, isDefault: boolean, 
 /**
  * 实际生效的线路设置（设备自己的，或默认线路）。
@@ -82,7 +90,15 @@ policy: RoutePolicy, glyph: Glyph, link: Link | null, latencyMs: number | null, 
 /**
  * 主按钮要执行的操作，菜单和窗口共用。正在打开时为空。
  */
-action: Command | null, secondary: Secondary | null, alternative: Command | null, session: SessionView, failure: FailReason | null, identity: Array<IdentityCandidate>, 
+action: Command | null, secondary: Secondary | null, alternative: Command | null, session: SessionView, failure: FailReason | null, 
+/**
+ * 最近一次打开终端或文件夹失败的原因。
+ */
+serviceFailure: ServiceFailure | null, 
+/**
+ * 正在打开的终端或文件夹。
+ */
+opening: Array<Service>, identity: Array<IdentityCandidate>, 
 /**
  * 现在可以打开的服务。界面据此启用按钮，不自行判断。
  */
@@ -126,7 +142,11 @@ export type TailnetNode = { id: string, name: string, address: string, online: b
 
 export type TailnetState = { "kind": "notInstalled" } | { "kind": "signedOut" } | { "kind": "stopped" } | { "kind": "running", "nodes": Array<TailnetNode> };
 
-export type FingerprintView = { "kind": "scanning", device: string, } | { "kind": "found", device: string, fingerprint: string, matchesSaved: boolean | null, } | { "kind": "failed", device: string, };
+export type FingerprintView = { "kind": "scanning", device: string, } | { "kind": "found", device: string, fingerprint: string, matchesSaved: boolean | null, 
+/**
+ * 之前读到不同指纹的那条线路已经不在，这次是在别的线路上读到的。
+ */
+elsewhere: boolean, } | { "kind": "failed", device: string, };
 
 export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, };
 

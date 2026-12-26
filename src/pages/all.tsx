@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { shortText } from "@/lib/actions";
 import type { DeviceView, Service } from "@/lib/contract";
+import { failureText } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
 import { useLang, useT } from "@/lib/text";
 import { useUi } from "@/lib/ui";
@@ -72,7 +73,13 @@ function Card({ d, onRemove }: { d: DeviceView; onRemove: () => void }) {
             <span className="max-w-full truncate text-sm leading-5 font-semibold">{d.config.name}</span>
             <span className="flex h-[22px] items-center gap-2 text-muted-foreground tabular-nums">
               <GlyphIcon glyph={d.glyph} size={17} className="text-foreground" />
-              {statusText(t, d)}
+              {d.serviceFailure ? (
+                <span role="status" className="text-xs text-attention-text">
+                  {failureText(lang, d.serviceFailure.service, d.serviceFailure.reason)}
+                </span>
+              ) : (
+                statusText(t, d)
+              )}
             </span>
           </button>
           <Button variant={d.isDefault && !off ? "default" : "secondary"} className="mt-1.5 w-full px-2" disabled={!d.action} onClick={() => void run(d.action)}>

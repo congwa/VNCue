@@ -159,7 +159,7 @@ export const shared = {
         "wireTimeout": "有线还没准备好"
       },
       "ssh": {
-        "appFailed": "SSH没有打开",
+        "appFailed": "SSH 没有打开",
         "canceled": "已取消",
         "chosenDown": "指定的线路不可用",
         "identityChanged": "SSH 指纹和保存的不一样，请先核对",
@@ -167,7 +167,7 @@ export const shared = {
         "manualOnly": "只有 IPv6 链路本地地址，请复制地址后手动连接",
         "needsWire": "没插线",
         "noRoute": "没有可用线路",
-        "serviceOff": "对方没有打开SSH",
+        "serviceOff": "对方没有打开 SSH",
         "silent": "对方没有回应",
         "wireTimeout": "有线还没准备好"
       }

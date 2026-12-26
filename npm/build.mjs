@@ -15,6 +15,7 @@ mkdirSync(join(out, "bin"), { recursive: true });
 execFileSync("/usr/bin/ditto", [join(root, "target/release/bundle/macos/VNCue.app"), join(out, "VNCue.app")]);
 copyFileSync(join(root, "npm/vncue.js"), join(out, "bin/vncue.js"));
 chmodSync(join(out, "bin/vncue.js"), 0o755);
+copyFileSync(join(root, "npm/version.mjs"), join(out, "bin/version.mjs"));
 copyFileSync(join(root, "npm/README.md"), join(out, "README.md"));
 copyFileSync(join(root, "LICENSE"), join(out, "LICENSE"));
 const manifest = {

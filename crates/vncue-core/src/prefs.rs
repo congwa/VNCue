@@ -47,6 +47,16 @@ pub enum Tailnet {
     },
 }
 
+/// 与保存的不同的指纹，以及在哪个地址读到。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFingerprint {
+    pub fingerprint: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub address: std::net::IpAddr,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
@@ -66,6 +76,8 @@ pub struct Device {
     pub ssh_user: Option<String>,
     pub ssh_port: Option<u16>,
     pub ssh_fingerprint: Option<String>,
+    /// 读到过与保存的不同的指纹，核对前不连接。重启后仍然有效。
+    pub changed_fingerprint: Option<ChangedFingerprint>,
     pub share: Option<String>,
     pub tailnet: Option<Tailnet>,
 }
@@ -84,6 +96,7 @@ impl Default for Device {
             ssh_user: None,
             ssh_port: None,
             ssh_fingerprint: None,
+            changed_fingerprint: None,
             share: None,
             tailnet: None,
         }

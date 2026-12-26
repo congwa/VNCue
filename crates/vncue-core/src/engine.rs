@@ -8,7 +8,7 @@ use crate::command::{Command, CommandError, Page, Source, Via};
 use crate::handoff;
 use crate::health::{Health, Status};
 use crate::model::*;
-use crate::prefs::{Device, DeviceIcon, Prefs, Settings, Tailnet, Terminal};
+use crate::prefs::{ChangedFingerprint, Device, DeviceIcon, Prefs, Settings, Tailnet, Terminal};
 use crate::select::{self, Choice, Reason};
 use crate::text::T;
 use crate::view::*;
@@ -24,6 +24,10 @@ const WAKE_QUIET: Millis = 10_000;
 const PLUG_VALID: Millis = 30_000;
 /// 短时断开先等恢复。
 const DROP_GRACE: Millis = 2_000;
+/// 有线会话断开后，这么久以内出现替代线路仍会提醒。
+const DROP_NOTICE: Millis = 60_000;
+/// 交给系统应用后，应用还开着时，这么久以内继续留意连接是否建立。
+const LOGIN_WATCH: Millis = 600_000;
 /// 交接后一直没看到连接，过了这段时间就当作没有会话。要留够输入密码的时间。
 const HANDOFF_LIMIT: Millis = 60_000;
 /// 启动失败的提示保留多久。
@@ -41,15 +45,17 @@ const TAILNET_LIMIT: Millis = 5_000;
 /// 连接前，超过这么久的 Tailscale 状态要重新读取。
 const TAILNET_FRESH: Millis = 60_000;
 const BACKGROUND: Millis = 600_000;
-/// 不通的线路从这个间隔开始复测，之后逐次加倍，直到与后台间隔相同。
+/// 不通的线路从这个间隔开始复测，之后逐次加倍，直到上限。
 const RETRY_DOWN: Millis = 30_000;
 /// 对方明确拒绝时，很快再测也不会改变结论。
 const RETRY_REFUSED: Millis = 120_000;
-/// 每次插线最多读取几次指纹，每次失败后等待更久。
+/// 屏幕共享没有回应时，最长多久再测一次。
+const RETRY_ASLEEP: Millis = 120_000;
+/// 插线后在同一个地址上最多读取几次指纹，每次失败后等待更久。
 const SCAN_TRIES: u8 = 3;
 const SCAN_GAP: Millis = 1_000;
-/// 插线过了这么久还没读到指纹，就不再重试。
-const SCAN_LIMIT: Millis = 15_000;
+/// 插线的有效期过后，最多再等这么久，让已经开始的读取有个结果。
+const SCAN_LIMIT: Millis = 30_000;
 const CHART_SPAN: Millis = 60_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,6 +166,7 @@ struct Request {
     id: u64,
     source: Source,
     via: Via,
+    at: Millis,
     /// 开始复核后的总时限。
     by: Option<Millis>,
 }
@@ -197,7 +204,34 @@ enum Session {
         reason: FailReason,
         path: Option<Path>,
         at: Millis,
+        via: Via,
+        /// 失败时看上去正常的线路。只凭它们又测通一次，不能说明问题已经解决。
+        known: Vec<Path>,
     },
+}
+
+/// 读到的指纹与保存的不同。
+#[derive(Clone, Debug, PartialEq)]
+struct Mismatch {
+    /// 接口编号只在本次运行中有意义，重启后为空。
+    ifindex: Option<u32>,
+    addr: IpAddr,
+    found: String,
+}
+
+impl Mismatch {
+    fn at(&self, ifindex: u32, addr: IpAddr) -> bool {
+        self.addr == addr && self.ifindex.is_none_or(|i| i == ifindex)
+    }
+}
+
+/// 一台设备在某个位置上读取指纹的进度。换了位置就重新开始。
+#[derive(Clone, Debug, PartialEq)]
+struct Scan {
+    spot: Spot,
+    fails: u8,
+    /// 最早何时再读。
+    next: Millis,
 }
 
 impl Session {
@@ -218,8 +252,21 @@ struct Plug {
     genuine: bool,
     /// 已经为这些设备打开或提醒过。
     done: HashSet<DeviceId>,
-    /// 读取指纹失败的次数，以及最早何时再读。
-    scans: HashMap<DeviceId, (u8, Millis)>,
+    /// 已经提醒过，但条件具备时仍可自动打开。
+    told: HashSet<DeviceId>,
+    scans: HashMap<DeviceId, Scan>,
+}
+
+impl Plug {
+    fn close(&mut self, id: &str) {
+        self.done.insert(id.to_owned());
+        self.scans.remove(id);
+    }
+
+    /// 还有设备的指纹没有读出结果。
+    fn reading(&self) -> bool {
+        self.scans.values().any(|s| s.fails < SCAN_TRIES)
+    }
 }
 
 /// 等待合并提醒的设备。
@@ -264,6 +311,9 @@ pub struct Engine {
     posted: BTreeMap<String, (Cause, Command)>,
     woke_at: Option<Millis>,
     locked: bool,
+    /// 上次看到的屏幕共享应用是否在运行，以及上次交给它的时间。
+    app_running: bool,
+    handed_at: Option<Millis>,
     access: Access,
     browsing: bool,
     browsed_at: Millis,
@@ -273,8 +323,8 @@ pub struct Engine {
     rejected: HashSet<(DeviceId, String)>,
     /// 已用保存的指纹核对过的位置。只对核对时的接口、代次和地址有效。
     trusted: HashSet<(DeviceId, Spot)>,
-    /// 指纹与保存的不同：在哪里读到，读到的是什么。
-    mismatched: HashMap<DeviceId, (Spot, String)>,
+    /// 指纹与保存的不同的设备，同时存入偏好。
+    mismatched: HashMap<DeviceId, Mismatch>,
     scanning: HashSet<(DeviceId, Spot)>,
     fingerprint: Option<FingerprintView>,
     tailnet: TailnetState,
@@ -298,6 +348,11 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(prefs: Prefs, local_host: &str, saver: Saver) -> Self {
+        let changed = |d: &Device| {
+            let c = d.changed_fingerprint.clone()?;
+            Some((d.id.clone(), Mismatch { ifindex: None, addr: c.address, found: c.fingerprint }))
+        };
+        let mismatched = prefs.devices.iter().filter_map(changed).collect();
         Self {
             prefs,
             saver,
@@ -319,6 +374,8 @@ impl Engine {
             posted: BTreeMap::new(),
             woke_at: None,
             locked: false,
+            app_running: false,
+            handed_at: None,
             access: Access::Unknown,
             browsing: false,
             browsed_at: 0,
@@ -326,7 +383,7 @@ impl Engine {
             watched_hosts: BTreeSet::new(),
             rejected: HashSet::new(),
             trusted: HashSet::new(),
-            mismatched: HashMap::new(),
+            mismatched,
             scanning: HashSet::new(),
             fingerprint: None,
             tailnet: TailnetState::NotInstalled,
@@ -570,9 +627,9 @@ impl Engine {
             }
             Command::ScanFingerprint { device } => {
                 // 指纹变了时，要核对的是读到新指纹的那个地址，不是另一条还正常的线路。
-                let changed = self.mismatched.get(&device).and_then(|(spot, _)| {
+                let changed = self.mismatched.get(&device).and_then(|m| {
                     let paths = self.paths(self.prefs.device(&device)?, Service::Ssh);
-                    paths.into_iter().find(|p| p.addr == spot.addr && p.ifindex == spot.ifindex)
+                    paths.into_iter().find(|p| m.at(p.ifindex, p.addr))
                 });
                 let path = match changed {
                     Some(path) => path,
@@ -592,6 +649,7 @@ impl Engine {
                 }
                 self.edit(&device, |d| {
                     d.ssh_fingerprint = Some(fingerprint);
+                    d.changed_fingerprint = None;
                     Ok(())
                 })?;
                 self.mismatched.remove(&device);
@@ -798,6 +856,7 @@ impl Engine {
                         at: now,
                         genuine: self.started && !woke,
                         done: HashSet::new(),
+                        told: HashSet::new(),
                         scans: HashMap::new(),
                     });
                 }
@@ -935,15 +994,27 @@ impl Engine {
         }
     }
 
-    fn new_request(&mut self, source: Source, via: Via) -> Request {
+    fn new_request(&mut self, source: Source, via: Via, now: Millis) -> Request {
         let id = self.next_request;
         self.next_request += 1;
-        Request { id, source, via, by: None }
+        Request { id, source, via, at: now, by: None }
     }
 
     fn connect(&mut self, source: Source, id: &str, service: Service, via: Via, now: Millis) -> Result<Ack, CommandError> {
         let device = self.device(id)?.clone();
         let key = (device.id.clone(), service);
+        // 自动打开还没交接时用户自己点了，之后按用户的请求处理：可以换线路，也不再要求核对指纹。
+        let policy = self.via_policy(&device, via);
+        if let Some(Session::Verifying { request, path, .. }) = self.sessions.get_mut(&key)
+            && request.source == Source::Plug
+            && source != Source::Plug
+        {
+            if policy.allows(path.link) {
+                (request.source, request.via) = (source, via);
+                return Ok(Ack::Started(request.id));
+            }
+            self.end(&key);
+        }
         // 同一设备、同一服务进行中的请求合并，快速连点只交接一次。
         match self.sessions.get(&key) {
             Some(Session::Verifying { request, .. } | Session::Launching { request, .. }) => return Ok(Ack::Started(request.id)),
@@ -951,7 +1022,7 @@ impl Engine {
             Some(Session::Waiting { .. }) => self.end(&key),
             _ => {}
         }
-        let request = self.new_request(source, via);
+        let request = self.new_request(source, via, now);
         // 会话还在时只把它带到前面。一直没看到连接的会话由 settle_live 按时清除。
         if let (Via::Best, Some(Session::Live { path, lost_at: None, .. })) = (via, self.sessions.get(&key)) {
             let link = path.link;
@@ -970,7 +1041,6 @@ impl Engine {
             }
         }
         // 只剩 Tailscale 可用时，先确认节点状态不是很久以前的。
-        let policy = self.via_policy(&device, via);
         let local = self.paths(&device, service).iter().any(|p| policy.allows(p.link) && self.status(p) == Status::Up);
         if !local
             && policy.allows(Link::Tailscale)
@@ -1069,6 +1139,24 @@ impl Engine {
         });
         let Some((key, request, mut tried)) = found else { return };
         let Some(device) = self.prefs.device(&key.0).cloned() else { return };
+        // 复核期间锁了屏、关了自动打开或改了线路，都以现在的为准。
+        if request.source == Source::Plug {
+            let mark = (key.0.clone(), self.spot(path));
+            if self.locked || !device.auto_open || !self.policy(&device).allows(path.link) || !self.trusted.contains(&mark) {
+                self.end(&key);
+                let told = self.plugs.iter_mut().find(|p| p.ifindex == path.ifindex).is_none_or(|p| !p.told.insert(key.0.clone()));
+                if !told {
+                    self.ready.push(Ready { device: key.0, ifindex: path.ifindex, at: now, unverified: false });
+                }
+                return;
+            }
+        } else if let Some(reason) = self.identity_problem(&device, now) {
+            self.fail(&key, request, reason, None, now);
+            return;
+        } else if !self.via_policy(&device, request.via).allows(path.link) {
+            self.advance(&device, key.1, request, vec![], now);
+            return;
+        }
         if matches!(outcome, Outcome::Err(_)) {
             tried.push(path.clone());
             // 指定线路失败时说明原因，不暗中换线；自动打开只认核对过指纹的那一条。
@@ -1106,6 +1194,7 @@ impl Engine {
         if ok {
             self.finish(request.id, Ok(path.link));
             if key.1 == Service::Screen {
+                self.handed_at = Some(now);
                 self.sessions.insert(key, Session::Live { path, observed: false, since: now, lost_at: None, noted: false });
             } else {
                 self.sessions.remove(&key);
@@ -1117,7 +1206,12 @@ impl Engine {
 
     fn fail(&mut self, key: &Key, request: Request, reason: FailReason, path: Option<Path>, now: Millis) {
         self.finish(request.id, Err(reason));
-        self.sessions.insert(key.clone(), Session::Failed { reason, path, at: now });
+        let checked = path.is_some() && matches!(reason, FailReason::Silent | FailReason::ServiceOff | FailReason::ManualOnly);
+        let known = match self.prefs.device(&key.0).filter(|_| checked) {
+            Some(device) => self.paths(device, key.1).into_iter().filter(|p| self.health.contains_key(p)).collect(),
+            None => vec![],
+        };
+        self.sessions.insert(key.clone(), Session::Failed { reason, path, at: now, via: request.via, known });
         // 窗口和命令行自己会显示结果，只有没有界面的入口才发通知。
         if matches!(request.source, Source::Window | Source::Cli) {
             return;
@@ -1183,15 +1277,21 @@ impl Engine {
     }
 
     fn on_sessions(&mut self, seen: &[Seen], app_running: bool, now: Millis) {
+        self.app_running = app_running;
         let devices = self.prefs.devices.clone();
         for device in &devices {
             let key = (device.id.clone(), Service::Screen);
             let mut paths = self.paths(device, Service::Screen);
-            // 发现记录会过期，连接不会因此断开。会话自己的地址始终参与比对。
+            // 发现记录会过期，连接不会因此断开，所以会话自己的地址也参与比对。
+            // 接口已经断开时除外：系统里残留的旧连接不算还在使用。
+            let mut back = false;
             if let Some(Session::Live { path, .. }) = self.sessions.get(&key)
-                && !paths.contains(path)
+                && self.usable_iface(path.ifindex).is_some()
             {
-                paths.push(path.clone());
+                back = true;
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
             }
             let is = |p: &Path, s: &Seen| {
                 s.service == p.service && p.addr == s.remote && p.port == s.port && (s.ifindex == 0 || p.ifindex == s.ifindex)
@@ -1215,7 +1315,8 @@ impl Engine {
                 (Some(Session::Live { observed: false, since, .. }), None) if !app_running && now > *since + 10_000 => {
                     self.sessions.remove(&key);
                 }
-                (Some(Session::Live { lost_at: Some(_), .. }), None) if !app_running => {
+                // 接口恢复后仍看不到连接，说明旧会话没有续上。
+                (Some(Session::Live { lost_at: Some(_), .. }), None) if !app_running || back => {
                     self.sessions.remove(&key);
                 }
                 _ => {}
@@ -1268,6 +1369,21 @@ impl Engine {
         Spot { ifindex: path.ifindex, generation: self.path_gen(path), addr: path.addr }
     }
 
+    fn set_mismatch(&mut self, id: &str, mismatch: Option<Mismatch>) {
+        let changed = mismatch.as_ref().map(|m| ChangedFingerprint { fingerprint: m.found.clone(), address: m.addr });
+        match mismatch {
+            Some(m) => self.mismatched.insert(id.to_owned(), m),
+            None => self.mismatched.remove(id),
+        };
+        let mut prefs = self.prefs.clone();
+        if let Some(device) = prefs.device_mut(id) {
+            // 不是用户的修改，不影响正在编辑的草稿，因此不改 rev。
+            device.changed_fingerprint = changed;
+        }
+        // 写入失败时，本次运行仍然按内存里的结论拦截。
+        let _ = self.commit(prefs);
+    }
+
     fn on_fingerprint(&mut self, id: DeviceId, spot: Spot, fingerprint: Option<String>, now: Millis) {
         if !self.scanning.remove(&(id.clone(), spot.clone())) {
             return;
@@ -1281,29 +1397,29 @@ impl Engine {
             match (matches, &found) {
                 (Some(true), _) => {
                     // 只有同一个地址重新核对一致才解除。别的线路正常不能说明这条没问题。
-                    if self.mismatched.get(&id).is_some_and(|(s, _)| s.addr == spot.addr && s.ifindex == spot.ifindex) {
-                        self.mismatched.remove(&id);
+                    if self.mismatched.get(&id).is_some_and(|m| m.at(spot.ifindex, spot.addr)) {
+                        self.set_mismatch(&id, None);
                     }
                     self.trusted.insert((id.clone(), spot.clone()));
                 }
                 // 绝不用新指纹自动替换已保存的。
                 (Some(false), Some(found)) => {
-                    self.mismatched.insert(id.clone(), (spot.clone(), found.clone()));
+                    self.set_mismatch(&id, Some(Mismatch { ifindex: Some(spot.ifindex), addr: spot.addr, found: found.clone() }));
                 }
                 (_, None) => {
-                    for plug in self.plugs.iter_mut().filter(|p| p.ifindex == spot.ifindex) {
-                        let (tries, next) = plug.scans.entry(id.clone()).or_default();
-                        *tries += 1;
-                        *next = now + SCAN_GAP * Millis::from(*tries) * Millis::from(*tries);
+                    for scan in self.plugs.iter_mut().filter_map(|p| p.scans.get_mut(&id)).filter(|s| s.spot == spot) {
+                        scan.fails += 1;
+                        scan.next = now + SCAN_GAP * Millis::from(scan.fails).pow(2);
                     }
                 }
                 _ => {}
             }
         }
+        let elsewhere = self.mismatched.get(&id).is_some_and(|m| !m.at(spot.ifindex, spot.addr));
         let asked = matches!(&self.fingerprint, Some(FingerprintView::Scanning { device }) if *device == id);
         if asked {
             self.fingerprint = Some(match found {
-                Some(fingerprint) => FingerprintView::Found { device: id, fingerprint, matches_saved: matches },
+                Some(fingerprint) => FingerprintView::Found { device: id, fingerprint, matches_saved: matches, elsewhere },
                 None => FingerprintView::Failed { device: id },
             });
         }
@@ -1434,7 +1550,14 @@ impl Engine {
             }
             let policy = self.via_policy(&device, request.via);
             let choice = self.choice(&device, key.1, policy, &[], now);
-            let wire = self.identifying(&device, now).is_some() && (policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
+            let wire = self.identifying(&device, now).filter(|_| policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
+            // 等待途中插了线，就按设置的时长等有线。
+            let until = until.map(|until| {
+                let wait = u64::from(self.prefs.settings.wired_wait_secs) * 1000;
+                let longer = wire.map_or(until, |d| until.max(d.min(request.at + wait + CHECK_LIMIT)));
+                request.by.map_or(longer, |by| longer.min(by))
+            });
+            let wire = wire.is_some();
             match (&choice.path, until) {
                 (Some(p), _) if p.link.is_wired() || !wire && request.via != Via::WhenWired && until.is_none_or(|u| now < u) => {
                     self.advance(&device, key.1, request, vec![], now);
@@ -1475,15 +1598,20 @@ impl Engine {
 
     /// 失败原因已经消失时，回到正常状态。
     fn settle_failed(&mut self, now: Millis) {
-        let failed: Vec<(Key, FailReason, Millis)> = self
+        // 失败后测得不通、或已经换了网络的线路，再测通就是真的恢复了。
+        let health = &self.health;
+        let failed: Vec<(Key, FailReason, Millis, Via, Vec<Path>)> = self
             .sessions
-            .iter()
+            .iter_mut()
             .filter_map(|(k, s)| match s {
-                Session::Failed { reason, at, .. } => Some((k.clone(), *reason, *at)),
+                Session::Failed { reason, at, via, known, .. } => {
+                    known.retain(|p| health.get(p).is_some_and(|h| h.status() != Status::Down));
+                    Some((k.clone(), *reason, *at, *via, known.clone()))
+                }
                 _ => None,
             })
             .collect();
-        for (key, reason, at) in failed {
+        for (key, reason, at, via, known) in failed {
             let Some(device) = self.prefs.device(&key.0) else { continue };
             let gone = match reason {
                 FailReason::AppFailed => {
@@ -1497,10 +1625,18 @@ impl Engine {
                     self.wired_up(device, key.1).is_some() || !self.ifaces.values().any(|i| i.link.is_wired() && i.active)
                 }
                 FailReason::IdentityUnknown | FailReason::IdentityChanged => self.identity_problem(device, now).is_none(),
-                _ => self
-                    .choice(device, key.1, self.policy(device), &[], now)
-                    .path
-                    .is_some_and(|p| self.health.get(&p).and_then(Health::last_at).is_some_and(|t| t > at)),
+                _ => {
+                    let until = at + FAIL_KEEP;
+                    let retested = |p: Path| self.health.get(&p).and_then(Health::last_at).is_some_and(|t| t > at);
+                    let better = self.choice(device, key.1, self.via_policy(device, via), &known, now).path.is_some_and(retested);
+                    // 终端和文件夹的失败只作一时的提示。
+                    let old = now >= until
+                        && (key.1 != Service::Screen || self.choice(device, key.1, self.policy(device), &[], now).path.is_some());
+                    if now < until {
+                        self.arm(until);
+                    }
+                    better || old
+                }
             };
             if gone {
                 self.sessions.remove(&key);
@@ -1535,8 +1671,11 @@ impl Engine {
             let up = self.usable_iface(path.ifindex).is_some();
             let Some(Session::Live { lost_at, noted, .. }) = self.sessions.get_mut(&key) else { continue };
             if up {
-                *lost_at = None;
-                *noted = false;
+                // 短暂断开时连接还在。断得久了，要重新看到连接才算恢复，见 on_sessions。
+                if lost_at.is_some_and(|at| now < at + DROP_GRACE) {
+                    *lost_at = None;
+                    *noted = false;
+                }
                 continue;
             }
             let lost = *lost_at.get_or_insert(now);
@@ -1544,13 +1683,17 @@ impl Engine {
                 self.arm(lost + DROP_GRACE);
                 continue;
             }
-            if std::mem::replace(noted, true) || !path.link.is_wired() || !self.prefs.settings.notify_changes {
+            // 替代线路可能晚一点才恢复，过一会儿出现也要提醒。
+            if *noted || now >= lost + DROP_NOTICE || !path.link.is_wired() || !self.prefs.settings.notify_changes {
                 continue;
             }
             let Some(device) = self.prefs.device(&key.0) else { continue };
             let allowed = self.policy(device);
             let Some(link) = self.unwired_link(device, key.1).filter(|l| allowed.allows(*l)) else { continue };
             let (lang, name) = (self.facts.lang, self.name_if_many(&key.0));
+            if let Some(Session::Live { noted, .. }) = self.sessions.get_mut(&key) {
+                *noted = true;
+            }
             let notice = Notice {
                 id: format!("drop-{}", key.0),
                 title: lang.dropped(name.as_deref()),
@@ -1563,12 +1706,22 @@ impl Engine {
 
     /// 插线后：满足全部条件才自动打开，否则最多提醒一次。
     fn settle_plugs(&mut self, now: Millis) {
-        self.plugs.retain(|p| now < p.at + PLUG_VALID);
+        // 正在读指纹的，多留一会儿等结果。到最后也没读到就如实提醒。
+        let (keep, over): (Vec<Plug>, Vec<Plug>) = std::mem::take(&mut self.plugs)
+            .into_iter()
+            .partition(|p| now < p.at + PLUG_VALID || (p.reading() && now < p.at + PLUG_VALID + SCAN_LIMIT));
+        self.plugs = keep;
+        for plug in over {
+            for id in plug.scans.keys().filter(|id| !plug.told.contains(*id)) {
+                self.ready.push(Ready { device: id.clone(), ifindex: plug.ifindex, at: now, unverified: true });
+            }
+        }
         let mut upgrades: Vec<(DeviceId, u32)> = vec![];
         let devices = self.prefs.devices.clone();
         for index in 0..self.plugs.len() {
             let plug = self.plugs[index].clone();
-            self.arm(plug.at + PLUG_VALID);
+            let late = now >= plug.at + PLUG_VALID;
+            self.arm(plug.at + PLUG_VALID + if late { SCAN_LIMIT } else { 0 });
             let wait = plug.at + u64::from(self.prefs.settings.wired_wait_secs) * 1000;
             if now < wait {
                 self.arm(wait);
@@ -1576,41 +1729,48 @@ impl Engine {
             if !plug.genuine {
                 continue;
             }
-            for device in devices.iter().filter(|d| !plug.done.contains(&d.id)) {
-                let path =
-                    self.paths(device, Service::Screen).into_iter().find(|p| p.ifindex == plug.ifindex && self.status(p) == Status::Up);
+            for device in devices.iter().filter(|d| !plug.done.contains(&d.id) && (!late || plug.scans.contains_key(&d.id))) {
+                // 系统应用打不开带作用域的 IPv6，有别的地址时不用它。
+                let path = self
+                    .paths(device, Service::Screen)
+                    .into_iter()
+                    .filter(|p| p.ifindex == plug.ifindex && self.status(p) == Status::Up)
+                    .min_by_key(|p| is_link_local_v6(&p.addr));
                 let Some(path) = path else { continue };
                 // 连续两次成功才算稳定。
                 if self.health.get(&path).is_none_or(|h| h.consecutive_oks() < 2) {
                     continue;
                 }
                 let key = (device.id.clone(), Service::Screen);
-                let busy = self
-                    .sessions
-                    .get(&key)
-                    .is_some_and(|s| matches!(s, Session::Waiting { .. } | Session::Verifying { .. } | Session::Launching { .. }));
+                let busy = self.sessions.get(&key).is_some_and(|s| s.pending().is_some());
                 if busy {
-                    self.plugs[index].done.insert(device.id.clone());
+                    self.plugs[index].close(&device.id);
                     continue;
                 }
                 let allowed = self.policy(device).allows(path.link);
-                if let Some(Session::Live { path: live, .. }) = self.sessions.get(&key) {
-                    self.plugs[index].done.insert(device.id.clone());
-                    if !live.link.is_wired() && allowed {
-                        upgrades.push((device.id.clone(), path.ifindex));
+                if let Some(Session::Live { path: live, lost_at, .. }) = self.sessions.get(&key) {
+                    if lost_at.is_none() {
+                        if !live.link.is_wired() && allowed {
+                            upgrades.push((device.id.clone(), path.ifindex));
+                        }
+                        self.plugs[index].close(&device.id);
+                        continue;
                     }
-                    continue;
+                    // 拔线前的会话是否续上了，等下一次观察。原来的接口已经不在时，会话肯定断了。
+                    if self.usable_iface(live.ifindex).is_some() {
+                        continue;
+                    }
                 }
                 if !path.link.is_direct() && !device.auto_open {
                     continue;
                 }
                 // 用户指定了别的线路，有线接好与否都不用提醒。
                 if !allowed {
-                    self.plugs[index].done.insert(device.id.clone());
+                    self.plugs[index].close(&device.id);
                     continue;
                 }
                 if self.identity_problem(device, now).is_some() {
-                    self.plugs[index].done.insert(device.id.clone());
+                    self.plugs[index].close(&device.id);
                     let lang = self.facts.lang;
                     let notice = Notice {
                         id: format!("fail-{}", device.id),
@@ -1621,36 +1781,40 @@ impl Engine {
                     self.notify(Cause::Identity(device.id.clone()), notice);
                     continue;
                 }
-                let eligible = device.auto_open && path.link.is_direct() && !self.locked && device.ssh_fingerprint.is_some();
-                let mut unverified = false;
-                if eligible {
-                    let spot = self.spot(&path);
-                    let mark = (device.id.clone(), spot.clone());
-                    if self.trusted.contains(&mark) {
-                        // 只用刚核对过的这一条，不重新选路。
-                        self.plugs[index].done.insert(device.id.clone());
-                        let request = self.new_request(Source::Plug, Via::Wired);
-                        self.verify(key, request, path, vec![], now);
-                        continue;
+                // 可用的地址可能晚一点才有。等够时间先提醒，之后有了仍会自动打开。
+                if is_link_local_v6(&path.addr) {
+                    if now >= wait {
+                        self.tell(index, device, &path, false, now);
                     }
-                    if self.scanning.contains(&mark) {
-                        continue;
-                    }
-                    let (tries, next) = plug.scans.get(&device.id).copied().unwrap_or_default();
-                    if tries < SCAN_TRIES && now < plug.at + SCAN_LIMIT {
-                        if now < next {
-                            self.arm(next);
-                        } else {
-                            self.scanning.insert(mark);
-                            let port = device.ssh_port.unwrap_or(22);
-                            self.effects.push(Effect::ScanFingerprint { device: device.id.clone(), spot, port });
-                        }
-                        continue;
-                    }
-                    unverified = true;
+                    continue;
                 }
-                self.plugs[index].done.insert(device.id.clone());
-                self.ready.push(Ready { device: device.id.clone(), ifindex: path.ifindex, at: now, unverified });
+                let eligible = device.auto_open && path.link.is_direct() && !self.locked && device.ssh_fingerprint.is_some();
+                if !eligible {
+                    self.plugs[index].close(&device.id);
+                    self.tell(index, device, &path, false, now);
+                    continue;
+                }
+                let spot = self.spot(&path);
+                let mark = (device.id.clone(), spot.clone());
+                if self.trusted.contains(&mark) {
+                    // 只用刚核对过的这一条，不重新选路。
+                    self.plugs[index].close(&device.id);
+                    let request = self.new_request(Source::Plug, Via::Wired, now);
+                    self.verify(key, request, path, vec![], now);
+                    continue;
+                }
+                let scan = plug.scans.get(&device.id).filter(|s| s.spot == spot).cloned();
+                let scan = scan.unwrap_or(Scan { spot: spot.clone(), fails: 0, next: now });
+                if scan.fails >= SCAN_TRIES {
+                    // 换了地址还会再试，所以只提醒，不算处理完。
+                    self.tell(index, device, &path, true, now);
+                } else if now < scan.next {
+                    self.arm(scan.next);
+                } else if self.scanning.insert(mark) {
+                    let port = device.ssh_port.unwrap_or(22);
+                    self.effects.push(Effect::ScanFingerprint { device: device.id.clone(), spot, port });
+                }
+                self.plugs[index].scans.insert(device.id.clone(), scan);
             }
         }
         // 几台同时接好时稍等一下，合并成一条。等待期间可能已经打开、移除或又拔掉了。
@@ -1695,9 +1859,18 @@ impl Engine {
         self.notify(cause, notice);
     }
 
+    /// 一次插线对每台设备最多提醒一次。
+    fn tell(&mut self, plug: usize, device: &Device, path: &Path, unverified: bool, now: Millis) {
+        if self.plugs[plug].told.insert(device.id.clone()) {
+            self.ready.push(Ready { device: device.id.clone(), ifindex: path.ifindex, at: now, unverified });
+        }
+    }
+
     /// 这个接口上的有线还接着，而且这台设备允许使用。刚换地址、还没测完时不算断开。
     fn wire_open(&self, id: &str, ifindex: u32) -> bool {
-        let (Some(device), Some(iface)) = (self.prefs.device(id), self.usable_iface(ifindex)) else { return false };
+        // 换地址时会有一小会儿没有地址，线还插着就不算断开。
+        let iface = self.ifaces.get(&ifindex).filter(|i| i.active);
+        let (Some(device), Some(iface)) = (self.prefs.device(id), iface) else { return false };
         let mut on: Vec<Path> = self.paths(device, Service::Screen);
         on.retain(|p| p.ifindex == ifindex);
         self.policy(device).allows(iface.link) && (on.is_empty() || on.iter().any(|p| self.status(p) != Status::Down))
@@ -1706,7 +1879,8 @@ impl Engine {
     /// 有线接好了，用户还没打开。
     fn wire_waits(&self, id: &str, ifindex: u32) -> bool {
         let session = self.sessions.get(&(id.to_owned(), Service::Screen));
-        matches!(session, None | Some(Session::Idle | Session::Failed { .. })) && self.wire_open(id, ifindex)
+        matches!(session, None | Some(Session::Idle | Session::Failed { .. } | Session::Live { lost_at: Some(_), .. }))
+            && self.wire_open(id, ifindex)
     }
 
     fn holds(&self, cause: &Cause, now: Millis) -> bool {
@@ -1717,7 +1891,7 @@ impl Engine {
                 matches!(session, Some(Session::Live { path, .. }) if !path.link.is_wired()) && self.wire_open(id, *ifindex)
             }
             Cause::Dropped(key, link) => {
-                matches!(self.sessions.get(key), Some(Session::Live { lost_at: Some(_), .. }))
+                matches!(self.sessions.get(key), Some(Session::Live { lost_at: Some(_), path, .. }) if self.usable_iface(path.ifindex).is_none())
                     && self.prefs.device(&key.0).is_some_and(|d| self.policy(d).allows(*link))
             }
             Cause::Failed(key) => matches!(self.sessions.get(key), Some(Session::Failed { .. })),
@@ -1762,7 +1936,10 @@ impl Engine {
             for service in Service::ALL {
                 let key = (device.id.clone(), service);
                 let watched = self.watch.as_ref() == Some(&key);
-                let waiting = matches!(self.sessions.get(&key), Some(Session::Waiting { .. }));
+                let (waiting, armed) = match self.sessions.get(&key) {
+                    Some(Session::Waiting { until, .. }) => (until.is_some(), until.is_none()),
+                    _ => (false, false),
+                };
                 for path in self.paths(device, service) {
                     let health = self.health.get(&path);
                     let at = match health.and_then(|h| h.last_at().map(|at| (h, at))) {
@@ -1777,7 +1954,9 @@ impl Engine {
                             if at < self.recheck_since {
                                 now
                             } else {
-                                at + retry_after(h)
+                                let gap = retry_after(h, service);
+                                // 用户在等这条线，但可能等很久，不必一直高频检测。
+                                at + if armed && path.link.is_wired() { gap.min(RETRY_DOWN) } else { gap }
                             }
                         }
                         Some((_, at)) => at + BACKGROUND,
@@ -1933,7 +2112,7 @@ impl Engine {
         let choice = self.choice(device, Service::Screen, policy, &[], now);
         let session = self.sessions.get(&key).cloned().unwrap_or_default();
         let identity = self.identity(device, now);
-        let changed = self.mismatched.get(&device.id).map(|(_, found)| found.clone());
+        let changed = self.mismatched.get(&device.id).map(|m| m.found.clone());
         let identifying = self.identifying(device, now).is_some() && (policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
         let unwired = self.unwired_link(device, Service::Screen);
         let on_wire = choice.path.as_ref().is_some_and(|p| p.link.is_wired());
@@ -2008,6 +2187,18 @@ impl Engine {
                 _ if matches!(primary, Primary::Retry | Primary::Search) => Some(self.explain(device, Service::Screen, reason, &[])),
                 _ => None,
             },
+            service_failure: [Service::Ssh, Service::Files]
+                .into_iter()
+                .filter_map(|service| match self.sessions.get(&(device.id.clone(), service)) {
+                    Some(Session::Failed { reason, at, .. }) => Some((*at, ServiceFailure { service, reason: *reason })),
+                    _ => None,
+                })
+                .max_by_key(|(at, _)| *at)
+                .map(|(_, f)| f),
+            opening: [Service::Ssh, Service::Files]
+                .into_iter()
+                .filter(|s| self.sessions.get(&(device.id.clone(), *s)).is_some_and(|s| s.pending().is_some()))
+                .collect(),
             services: Service::ALL.into_iter().filter(|s| self.can_open(device, *s, now)).collect(),
             changed_fingerprint: changed,
             identity,
@@ -2028,8 +2219,10 @@ impl Engine {
     }
 
     /// 是否需要观察系统应用的会话。刚插线时也要看，用户可能已经自己打开了。
-    pub fn wants_observation(&self) -> bool {
-        !self.plugs.is_empty() || self.sessions.values().any(|s| matches!(s, Session::Live { .. }))
+    /// 登录可能要很久，交接后应用还开着时继续留意一阵。
+    pub fn wants_observation(&self, now: Millis) -> bool {
+        let login = self.app_running && self.handed_at.is_some_and(|at| now < at + LOGIN_WATCH);
+        login || !self.plugs.is_empty() || self.sessions.values().any(|s| matches!(s, Session::Live { .. }))
     }
 
     /// 还有设备没测出结论，稍等即可得到答案。
@@ -2108,9 +2301,12 @@ impl Engine {
 }
 
 /// 不通的线路多久后再测。连续失败越多等得越久。
-fn retry_after(h: &Health) -> Millis {
-    let first = if h.last_error == Some(ProbeError::Refused) { RETRY_REFUSED } else { RETRY_DOWN };
-    (first << h.consecutive_fails().saturating_sub(1).min(8)).min(BACKGROUND)
+fn retry_after(h: &Health, service: Service) -> Millis {
+    let refused = h.last_error == Some(ProbeError::Refused);
+    let first = if refused { RETRY_REFUSED } else { RETRY_DOWN };
+    // 没有回应多半是对方睡着了，醒来后图标要及时更新。
+    let limit = if refused || service != Service::Screen { BACKGROUND } else { RETRY_ASLEEP };
+    (first << h.consecutive_fails().saturating_sub(1).min(8)).min(limit)
 }
 
 fn push_device(prefs: &mut Prefs, mut device: Device) -> DeviceId {

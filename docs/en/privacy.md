@@ -12,7 +12,7 @@ VNCue has no accounts and no analytics. It uploads nothing.
 
 ## What is stored on this Mac
 
-Your preferences are in `~/Library/Application Support/io.github.congwa.vncue`: device names, host names, route choices, SSH user names and ports, shared folder names, fingerprints you confirmed, Tailscale links and app settings. Only your account can read them.
+Your preferences are in `~/Library/Application Support/io.github.congwa.vncue`: device names, host names, route choices, SSH user names and ports, shared folder names, fingerprints you confirmed, any different fingerprint seen and its address, Tailscale links and app settings. Only your account can read them.
 
 Removing a Mac deletes everything saved for it.
 

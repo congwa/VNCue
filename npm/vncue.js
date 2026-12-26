@@ -5,6 +5,7 @@ import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSyn
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { newer } from "./version.mjs";
 
 const ID = "io.github.congwa.vncue";
 const APP = "VNCue.app";
@@ -19,12 +20,6 @@ const run = (cmd, ...args) => execFileSync(cmd, args, { encoding: "utf8", stdio:
 const info = (app, key) => run("/usr/bin/plutil", "-extract", key, "raw", "-o", "-", join(app, "Contents/Info.plist"));
 const find = () => places.map((d) => join(d, APP)).find(existsSync);
 const cli = (app) => join(app, "Contents/MacOS/vncue");
-
-function newer(a, b) {
-  const [x, y] = [a, b].map((v) => v.split(/[-+]/)[0].split(".").map(Number));
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
-  return false;
-}
 
 /** 只处理自己的应用，同名的其他应用不动。 */
 function own(app) {
