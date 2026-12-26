@@ -125,7 +125,8 @@ struct Runtime {
     notifier: Option<Notifier>,
     attached: Option<Attached>,
     waiting: Vec<Waiting>,
-    requests: HashMap<u64, (String, Service, oneshot::Sender<Reply>)>,
+    /// 同一个请求可能有几个终端在等。
+    requests: HashMap<u64, Vec<(String, Service, oneshot::Sender<Reply>)>>,
     probes: Arc<Semaphore>,
     seen_running: bool,
 }
@@ -219,7 +220,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
     observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let wake = rt.engine.next_wake().map(|at| Duration::from_millis(at.saturating_sub(now()).max(1)));
-        let watching = rt.engine.wants_observation() || rt.attached.is_some();
+        let watching = rt.engine.wants_observation(now()) || rt.attached.is_some();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -432,7 +433,7 @@ impl Runtime {
             Effect::Finished { request, result } => self.finished(request, result),
             Effect::ScanFingerprint { device, spot, port } => {
                 tokio::spawn(async move {
-                    let fingerprint = keyscan::fingerprint(spot.addr, port).await;
+                    let fingerprint = keyscan::fingerprint(spot.addr, spot.ifindex, port).await;
                     handle.event(Event::Fingerprint { device, spot, fingerprint });
                 });
             }
@@ -536,7 +537,7 @@ impl Runtime {
                     let via = if wired { Via::Wired } else { Via::Best };
                     match self.engine.command(Source::Cli, Command::Connect { device: id, service, via }, now()) {
                         Ok(Ack::Started(request)) => {
-                            self.requests.insert(request, (name, service, reply));
+                            self.requests.entry(request).or_default().push((name, service, reply));
                             return;
                         }
                         _ => Err(Reply::Error { code: ErrorCode::Failed, message: lang.failure(service, FailReason::NoRoute) }),
@@ -564,19 +565,20 @@ impl Runtime {
     }
 
     fn finished(&mut self, request: u64, result: Result<Link, FailReason>) {
-        let Some((device, service, reply)) = self.requests.remove(&request) else { return };
         let lang = self.engine.facts().lang;
-        let _ = reply.send(match result {
-            Ok(link) => Reply::HandedOff { device, link, lang },
-            Err(reason) => {
-                let code = match reason {
-                    FailReason::IdentityUnknown | FailReason::IdentityChanged => ErrorCode::NeedsIdentity,
-                    FailReason::AppFailed => ErrorCode::Failed,
-                    _ => ErrorCode::Unavailable,
-                };
-                Reply::Error { code, message: lang.failure(service, reason) }
-            }
-        });
+        for (device, service, reply) in self.requests.remove(&request).unwrap_or_default() {
+            let _ = reply.send(match result {
+                Ok(link) => Reply::HandedOff { device, link, lang },
+                Err(reason) => {
+                    let code = match reason {
+                        FailReason::IdentityUnknown | FailReason::IdentityChanged => ErrorCode::NeedsIdentity,
+                        FailReason::AppFailed => ErrorCode::Failed,
+                        _ => ErrorCode::Unavailable,
+                    };
+                    Reply::Error { code, message: lang.failure(service, reason) }
+                }
+            });
+        }
     }
 }
 

@@ -14,16 +14,17 @@ import { useLang, useT } from "@/lib/text";
 import { useUi } from "@/lib/ui";
 import { useRun } from "@/lib/use-run";
 
-function Round({ icon, label, disabled, onClick }: { icon: IconName; label: string; disabled: boolean; onClick: () => void }) {
+function Round({ icon, label, disabled, busy, onClick }: { icon: IconName; label: string; disabled: boolean; busy: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
       disabled={disabled}
+      aria-busy={busy}
       onClick={onClick}
       className="group flex w-24 flex-col items-center gap-1.5 rounded-xl text-xs leading-[17px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-45"
     >
       <span className="grid size-12 place-items-center rounded-full bg-secondary transition-colors group-enabled:group-hover:bg-secondary-hover">
-        <Icon name={icon} size={22} weight={1.3} />
+        {busy ? <GlyphIcon glyph="opening" /> : <Icon name={icon} size={22} weight={1.3} />}
       </span>
       {label}
     </button>
@@ -44,13 +45,15 @@ export function DevicePage({ d }: { d: DeviceView }) {
   const caption = d.latencyMs !== null && d.glyph !== "offline" ? formatMs(d.latencyMs) : statusText(t, d);
   const note = d.failure
     ? failureText(lang, "screen", d.failure)
-    : d.primary.kind === "switchToWired"
-      ? t.endOldFirst
-      : d.session.kind === "observed"
-        ? t.inUse
-        : d.session.kind === "handedOff"
-          ? t.handedOff
-          : null;
+    : d.serviceFailure
+      ? failureText(lang, d.serviceFailure.service, d.serviceFailure.reason)
+      : d.primary.kind === "switchToWired"
+        ? t.endOldFirst
+        : d.session.kind === "observed"
+          ? t.inUse
+          : d.session.kind === "handedOff"
+            ? t.handedOff
+            : null;
   const primary = d.primary.kind === "switchToWired" ? `${t.switchToWired}${wiredLatency(d)}` : primaryText(lang, d.primary);
   const armed = (d.primary.kind === "openWhenReady" || d.primary.kind === "openWhenWired") && d.primary.armed;
 
@@ -65,7 +68,7 @@ export function DevicePage({ d }: { d: DeviceView }) {
           {d.primary.kind === "opening" && <GlyphIcon glyph="opening" />}
           {primary}
         </Button>
-        <div role="status" className={cn("min-h-5 text-center text-xs leading-5", d.failure ? "text-attention-text" : "text-muted-foreground")}>
+        <div role="status" className={cn("min-h-5 text-center text-xs leading-5", d.failure || d.serviceFailure ? "text-attention-text" : "text-muted-foreground")}>
           {note}
         </div>
         {d.secondary && (
@@ -75,8 +78,8 @@ export function DevicePage({ d }: { d: DeviceView }) {
         )}
       </div>
       <div className="flex gap-2 pb-3">
-        <Round icon="terminal" label={t.sshTerminal} disabled={!d.services.includes("ssh")} onClick={() => void connect("ssh")} />
-        <Round icon="folder" label={t.sharedFolders} disabled={!d.services.includes("files")} onClick={() => void connect("files")} />
+        <Round icon="terminal" label={t.sshTerminal} disabled={!d.services.includes("ssh")} busy={d.opening.includes("ssh")} onClick={() => void connect("ssh")} />
+        <Round icon="folder" label={t.sharedFolders} disabled={!d.services.includes("files")} busy={d.opening.includes("files")} onClick={() => void connect("files")} />
       </div>
       <Group className="w-full max-w-[420px]">
         <Row icon="cable" title={t.autoOpen} note={d.autoOpenNeedsTrust ? t.autoOpenNeedsTrust : undefined}>

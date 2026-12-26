@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { App } from "./app";
 import { demoBridge, type Fake, scenes } from "./dev/demo";
 import { setBridge } from "./lib/bridge";
+import { failureText } from "./lib/i18n";
 
 async function open(scene: string, prepare?: (b: Fake) => void) {
   const fake = demoBridge(scene);
@@ -40,6 +41,27 @@ describe("连接", () => {
     expect((button("共享文件夹") as HTMLButtonElement).disabled).toBe(true);
     await user.click(button("SSH 终端"));
     expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "ssh" });
+  });
+
+  it("终端打不开时说明原因", async () => {
+    await open("noSsh");
+    expect(screen.getByText(failureText("zh", "ssh", "serviceOff"))).toBeTruthy();
+    expect(button("打开屏幕共享")).toBeTruthy();
+  });
+
+  it("终端打开过程中显示进度", async () => {
+    await open("wired", (b) => b.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, opening: ["ssh"] })) })));
+    expect(button("SSH 终端").getAttribute("aria-busy")).toBe("true");
+    expect(button("共享文件夹").getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("在另一条线路上读到旧指纹时说明情况", async () => {
+    const { user, fake } = await open("changed");
+    await user.click(button("核对指纹…"));
+    // 等模拟的扫描结束，否则剩下的定时器会影响后面的用例。
+    await waitFor(() => expect((button("一样") as HTMLButtonElement).disabled).toBe(false));
+    act(() => fake.update((s) => ({ ...s, fingerprint: { kind: "found", device: "mac-mini", fingerprint: s.devices[0]!.config.sshFingerprint!, matchesSaved: true, elsewhere: true } })));
+    expect(await screen.findByText(/那条线路已经断开/)).toBeTruthy();
   });
 
   it("指纹变了要先核对，核对后恢复", async () => {
@@ -177,6 +199,12 @@ describe("编辑设备", () => {
 });
 
 describe("多台设备", () => {
+  it("卡片上也说明文件夹为什么打不开", async () => {
+    await open("many", (b) => b.update((s) => ({ ...s, devices: s.devices.map((d) => (d.config.id === "study-imac" ? { ...d, serviceFailure: { service: "files", reason: "silent" } } : d)) })));
+    const card = screen.getByRole("article", { name: "书房 iMac" });
+    expect(within(card).getByText(failureText("zh", "files", "silent"))).toBeTruthy();
+  });
+
   it("卡片可直接打开，使用中的排在各自的卡片上", async () => {
     const { user, fake } = await open("many");
     const card = screen.getByRole("article", { name: "Mac Studio" });

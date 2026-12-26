@@ -12,7 +12,7 @@ VNCue 没有账号，没有统计，不上传任何数据。
 
 ## 保存在这台 Mac 上的内容
 
-`~/Library/Application Support/io.github.congwa.vncue` 里保存你的偏好：设备名、主机名、线路选择、SSH 用户名和端口、共享文件夹名、你确认过的指纹、Tailscale 关联和应用设置。只有你的账户能读取。
+`~/Library/Application Support/io.github.congwa.vncue` 里保存你的偏好：设备名、主机名、线路选择、SSH 用户名和端口、共享文件夹名、你确认过的指纹、读到过的不同指纹及其地址、Tailscale 关联和应用设置。只有你的账户能读取。
 
 移除设备时，关联的内容一起删除。
 

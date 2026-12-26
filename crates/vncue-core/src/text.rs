@@ -200,18 +200,21 @@ impl Lang {
     pub fn failure(self, service: Service, reason: FailReason) -> String {
         let s = self.service(service);
         match self {
-            Lang::Zh => match reason {
-                FailReason::AppFailed => format!("{s}没有打开"),
-                FailReason::ServiceOff => format!("对方没有打开{s}"),
-                FailReason::Silent => "对方没有回应".into(),
-                FailReason::WireTimeout => "有线还没准备好".into(),
-                FailReason::NoRoute => "没有可用线路".into(),
-                FailReason::NeedsWire => "没插线".into(),
-                FailReason::ChosenDown => "指定的线路不可用".into(),
-                FailReason::ManualOnly => "只有 IPv6 链路本地地址，请复制地址后手动连接".into(),
-                FailReason::IdentityUnknown => "有同名设备，请先选是哪一台".into(),
-                FailReason::IdentityChanged => "SSH 指纹和保存的不一样，请先核对".into(),
-                FailReason::Canceled => "已取消".into(),
+            Lang::Zh => match (reason, service) {
+                // 中文和英文之间留空格。
+                (FailReason::AppFailed, Service::Ssh) => "SSH 没有打开".into(),
+                (FailReason::ServiceOff, Service::Ssh) => "对方没有打开 SSH".into(),
+                (FailReason::AppFailed, _) => format!("{s}没有打开"),
+                (FailReason::ServiceOff, _) => format!("对方没有打开{s}"),
+                (FailReason::Silent, _) => "对方没有回应".into(),
+                (FailReason::WireTimeout, _) => "有线还没准备好".into(),
+                (FailReason::NoRoute, _) => "没有可用线路".into(),
+                (FailReason::NeedsWire, _) => "没插线".into(),
+                (FailReason::ChosenDown, _) => "指定的线路不可用".into(),
+                (FailReason::ManualOnly, _) => "只有 IPv6 链路本地地址，请复制地址后手动连接".into(),
+                (FailReason::IdentityUnknown, _) => "有同名设备，请先选是哪一台".into(),
+                (FailReason::IdentityChanged, _) => "SSH 指纹和保存的不一样，请先核对".into(),
+                (FailReason::Canceled, _) => "已取消".into(),
             },
             Lang::En => match reason {
                 FailReason::AppFailed => format!("{s} didn’t open"),

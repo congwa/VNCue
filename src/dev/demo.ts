@@ -157,7 +157,7 @@ export function demoBridge(name: string): Fake {
         update((s) => ({ ...s, fingerprint: { kind: "scanning", device: c.device } }));
         setTimeout(() => {
           const changed = snap.devices.find((d) => d.config.id === c.device)?.changedFingerprint;
-          update((s) => ({ ...s, fingerprint: { kind: "found", device: c.device, fingerprint: changed ?? "SHA256:Zk3v9QmT1sLw7RxB4nHc0YpE8uJd5GaFExampleOnly0", matchesSaved: changed ? false : null } }));
+          update((s) => ({ ...s, fingerprint: { kind: "found", device: c.device, fingerprint: changed ?? "SHA256:Zk3v9QmT1sLw7RxB4nHc0YpE8uJd5GaFExampleOnly0", matchesSaved: changed ? false : null, elsewhere: false } }));
         }, 400);
         break;
       case "trustFingerprint":

@@ -124,7 +124,7 @@ export function FingerprintDialog({ d, open, onClose }: { d: DeviceView; open: b
       onClose={onClose}
       width="sm:max-w-[440px]"
       title={failed ? failed : t.trustTitle}
-      note={found?.matchesSaved === false ? t.trustChanged : failed ? undefined : t.trustNote}
+      note={failed ? undefined : found?.matchesSaved === false ? t.trustChanged : found?.matchesSaved && found.elsewhere ? t.trustElsewhere : t.trustNote}
       footer={
         <>
           {!failed && (

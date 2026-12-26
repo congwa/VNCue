@@ -164,6 +164,15 @@ fn scenes() -> Vec<(&'static str, Sim)> {
             s.run(5_000);
             s
         }),
+        ("noSsh", {
+            let mut s = plugged();
+            for addr in ["169.254.10.2", "192.0.2.24"] {
+                s.net.insert((ip(addr), 22), Outcome::Err(ProbeError::Refused));
+            }
+            s.cmd_from(Source::Window, Command::Connect { device: "mac-mini".into(), service: Service::Ssh, via: Via::Best }).unwrap();
+            s.run(5_000);
+            s
+        }),
         ("identity", {
             let mut s = home(&[("mac-mini", "Mac mini", DeviceIcon::Mini)]);
             up(&mut s, "mac-mini-2", "Mac mini", WIFI, "192.0.2.25", 46);

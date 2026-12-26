@@ -140,6 +140,14 @@ pub struct IdentityCandidate {
     pub known: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceFailure {
+    pub service: Service,
+    pub reason: FailReason,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +166,10 @@ pub struct DeviceView {
     pub alternative: Option<Command>,
     pub session: SessionView,
     pub failure: Option<FailReason>,
+    /// 最近一次打开终端或文件夹失败的原因。
+    pub service_failure: Option<ServiceFailure>,
+    /// 正在打开的终端或文件夹。
+    pub opening: Vec<Service>,
     pub identity: Vec<IdentityCandidate>,
     /// 现在可以打开的服务。界面据此启用按钮，不自行判断。
     pub services: Vec<Service>,
@@ -296,9 +308,19 @@ pub enum TailnetState {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum FingerprintView {
-    Scanning { device: DeviceId },
-    Found { device: DeviceId, fingerprint: String, matches_saved: Option<bool> },
-    Failed { device: DeviceId },
+    Scanning {
+        device: DeviceId,
+    },
+    Found {
+        device: DeviceId,
+        fingerprint: String,
+        matches_saved: Option<bool>,
+        /// 之前读到不同指纹的那条线路已经不在，这次是在别的线路上读到的。
+        elsewhere: bool,
+    },
+    Failed {
+        device: DeviceId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

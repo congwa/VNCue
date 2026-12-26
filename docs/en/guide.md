@@ -34,7 +34,7 @@ VNCue picks a route for you: direct cable first, then other wired networks, Wi-F
 
 - **Cable only**: choose Wired Only under More › Route on the Mac's page. VNCue then never falls back to Wi-Fi by itself. Use Wi-Fi This Time in the menu allows it once.
 - **Just plugged in**: choose Open When Connected. It applies once.
-- **Open on every plug-in**: turn on Open when plugged in on the Mac's page. Verify the SSH fingerprint first. Without it, VNCue only notifies you. If the fingerprint can't be read, VNCue tries a few more times and then notifies you instead.
+- **Open on every plug-in**: turn on Open when plugged in on the Mac's page. Verify the SSH fingerprint first. Without it, VNCue only notifies you. If the fingerprint can't be read, VNCue tries a few more times and then notifies you instead. Your screen must be unlocked.
 
 An open Screen Sharing session does not change route. End it, then choose Switch to Wired.
 
@@ -46,7 +46,7 @@ The fingerprint confirms that a new address still belongs to the same Mac.
 2. Click Copy Command and run it in Terminal **on the other Mac itself**.
 3. Click It Matches only if everything after SHA256 is identical.
 
-If the fingerprint changes later, VNCue stops connecting and tells you. It never replaces a saved fingerprint by itself. The Mac's page shows the saved fingerprint and the one it sees now. Click Verify Fingerprint… and follow the steps above to connect again. If that Mac was not replaced or reinstalled, don't confirm it yet.
+If the fingerprint changes later, VNCue stops connecting and tells you. It never replaces a saved fingerprint by itself. The Mac's page shows the saved fingerprint and the one seen later, even after VNCue restarts. Click Verify Fingerprint… and follow the steps above to connect again. If that Mac was not replaced or reinstalled, don't confirm it yet. If the route that showed the new fingerprint is gone, VNCue reads it over another route and says so.
 
 ## Tailscale
 
