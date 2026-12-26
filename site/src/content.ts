@@ -1,7 +1,8 @@
 /** 页面文案。标题写成短句数组，每个短句不会在中间换行。 */
 
 export const REPO = "https://github.com/congwa/VNCue";
-export const INSTALL = ["git clone https://github.com/congwa/VNCue", "cd VNCue && pnpm install && pnpm package"];
+export const NPM = "https://www.npmjs.com/package/@cong_wa/vncue";
+export const INSTALL = ["npm install -g @cong_wa/vncue", "vncue"];
 
 export type Lang = "zh" | "en";
 /** 各语言网页相对站点根目录的位置。 */
@@ -62,14 +63,14 @@ const zh = {
     title: ["下载安装"],
     copy: "复制",
     copied: "已复制",
-    releases: "前往 GitHub 下载",
+    releases: "在 npm 上查看",
     notes: [
-      "需要 Apple 芯片的 Mac 和 macOS 14 或更新版本。",
-      "安装镜像发布在 GitHub Releases。还没有合适的版本时，用上面的命令自己构建，需要 Rust、Node.js 和 pnpm。",
-      "装好后也可以在终端里连接：`vncue screen`。",
+      "需要 Apple 芯片的 Mac、macOS 14 和 Node.js 18，或更新版本。",
+      "第二条命令会把 VNCue 放进“应用程序”并打开。以后升级，把两条命令再运行一次。",
+      "也可以在终端里打开屏幕共享：`vncue screen`。",
     ],
   },
-  license: "开源，MIT 许可。",
+  license: "源码公开，仅限非商业用途。PolyForm Noncommercial 1.0.0",
   switchTo: "Switch to English",
 };
 
@@ -128,14 +129,14 @@ const en: Content = {
     title: ["Install"],
     copy: "Copy",
     copied: "Copied",
-    releases: "Download from GitHub",
+    releases: "View on npm",
     notes: [
-      "Requires a Mac with Apple silicon and macOS 14 or later.",
-      "Disk images are published on GitHub Releases. If there is none for you yet, build it with the commands above. You need Rust, Node.js and pnpm.",
-      "Once installed, you can also connect from Terminal: `vncue screen`.",
+      "Requires a Mac with Apple silicon, macOS 14 or later and Node.js 18 or later.",
+      "The second command puts VNCue in Applications and opens it. To upgrade later, run both commands again.",
+      "You can also open Screen Sharing from Terminal: `vncue screen`.",
     ],
   },
-  license: "Open source under the MIT License.",
+  license: "Source available for noncommercial use. PolyForm Noncommercial 1.0.0",
   switchTo: "切换到中文",
 };
 

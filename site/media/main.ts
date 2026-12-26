@@ -76,7 +76,7 @@ function og() {
   cable.set(mine.at(mine.shape.port, minePose, a), host.at(host.shape.port, hostPose, b), { reach: 1, time: 0.3 });
   world.aim({ focus: [0, 6, 0], dist: 66, lift: 0.3, orbit: 0, shift: [0.255, 0], span: 24 });
   world.render();
-  el("div", "card").innerHTML = "<b>VNCue</b><h1>Control<br>another Mac</h1><p>macOS menu bar app. Free and open source.</p>";
+  el("div", "card").innerHTML = "<b>VNCue</b><h1>Control<br>another Mac</h1><p>macOS menu bar app. Free for noncommercial use.</p>";
 }
 
 /** 菜单栏图标，与应用里的一致：点线为无线，依次亮起为识别中，实线为有线。 */

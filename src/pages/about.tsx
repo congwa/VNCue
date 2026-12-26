@@ -149,7 +149,7 @@ function Licenses({ open, onClose }: { open: boolean; onClose: () => void }) {
       <ul tabIndex={0} data-selectable className="max-h-[340px] divide-y divide-border overflow-y-auto rounded-xl bg-card px-3.5 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <li className="flex justify-between gap-3 py-1.5 font-semibold">
           <span>VNCue</span>
-          <span>MIT</span>
+          <span>PolyForm Noncommercial 1.0.0</span>
         </li>
         {list.map((l) => (
           <li key={`${l.name}@${l.version}`} className="flex justify-between gap-3 py-1.5">

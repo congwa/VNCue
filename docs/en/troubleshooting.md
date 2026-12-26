@@ -4,7 +4,7 @@
 
 ## macOS says it cannot open VNCue
 
-This build has not been notarized by Apple. Once you are sure it came from this repository, open System Settings › Privacy & Security, find VNCue near the bottom and click Open Anyway.
+VNCue is not notarized by Apple. This normally doesn’t happen with the npm version. If you used a disk image and trust its source, open System Settings › Privacy & Security, find VNCue near the bottom and click Open Anyway.
 
 ## The other Mac is not found
 

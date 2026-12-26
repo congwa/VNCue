@@ -2,6 +2,7 @@
   "name": "vncue",
   "private": true,
   "version": "0.1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "packageManager": "pnpm@12.15.0",
   "scripts": {
@@ -11,7 +12,8 @@
     "test": "vitest run",
     "tauri": "tauri",
     "licenses": "node scripts/licenses.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "package:npm": "node npm/build.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -194,7 +194,7 @@ const zh = {
   updateFailed: "没有连上更新服务",
   manualDownload: "手动下载",
   willInstallOnQuit: "退出时会自动安装",
-  licenses: "开源许可",
+  licenses: "许可",
   // 窗口
   loadFailed: "没有连上 VNCue",
   notice: "提示",
@@ -385,7 +385,7 @@ const en: Texts = {
   updateFailed: "Couldn’t reach the update service",
   manualDownload: "Download Manually",
   willInstallOnQuit: "Will be installed when you quit",
-  licenses: "Open Source Licenses",
+  licenses: "Licenses",
   loadFailed: "Couldn’t connect to VNCue",
   notice: "Notice",
 };

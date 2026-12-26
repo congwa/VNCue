@@ -22,6 +22,7 @@ pnpm install --frozen-lockfile
 | `crates/vncue-cli` | 终端命令 `vncue` |
 | `src-tauri` | 应用入口：托盘、窗口、偏好文件、本机套接字、更新 |
 | `src` | React 管理窗口，使用 Tailwind CSS、shadcn/ui 和 Vite |
+| `npm` | npm 包的入口、构建和测试脚本 |
 | `site` | 官网，以及应用图标和 README 动图的生成脚本，见 [site/README.md](site/README.md) |
 
 改行为时先改 `vncue-core`。菜单、窗口和命令行都读取它算出的同一份结果，界面里不要再判断一次能不能连接。
@@ -105,6 +106,24 @@ node scripts/check-bundle.mjs
 | 应用内更新 | `VNCUE_UPDATE_URL`（HTTPS 的更新清单地址）、`VNCUE_UPDATE_PUBKEY` |
 
 后两行没有配置时，“关于”里只提供手动下载。更新签名密钥与苹果证书分开保管，不要提交到仓库。
+
+## 发布到 npm
+
+同一个版本号在 npm 上只能使用一次。先更新 `package.json` 和 `Cargo.toml` 里的版本号与变更日志，再构建并核对安装包，然后：
+
+```bash
+pnpm package:npm
+```
+
+```bash
+node npm/test.mjs --launch
+```
+
+测试在临时目录里走一遍安装、打开、更新和移除，不访问 npm。发布前需要 `npm login`：
+
+```bash
+npm publish ./target/npm/vncue --access public
+```
 
 ## 示例和截图
 

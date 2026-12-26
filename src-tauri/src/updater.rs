@@ -6,7 +6,7 @@ use tauri::{AppHandle, Manager, async_runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use vncue_core::view::UpdateState;
 
-pub const RELEASES: &str = "https://github.com/congwa/VNCue/releases";
+pub const DOWNLOAD: &str = "https://www.npmjs.com/package/@cong_wa/vncue";
 const SOURCE: Option<(&str, &str)> = match (option_env!("VNCUE_UPDATE_URL"), option_env!("VNCUE_UPDATE_PUBKEY")) {
     (Some(url), Some(key)) => Some((url, key)),
     _ => None,

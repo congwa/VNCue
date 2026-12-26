@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { Backdrop } from "./components/Backdrop";
 import { Numbers, Opens } from "./components/Facts";
 import { Clauses, Command, Rich } from "./components/Text";
-import { CONTENT, INSTALL, LANG_KEY, type Lang, PATHS, REPO } from "./content";
+import { CONTENT, INSTALL, LANG_KEY, type Lang, NPM, PATHS, REPO } from "./content";
 
 const bodyText = "max-w-[25em] text-lg leading-[1.75] md:text-xl md:leading-[1.75] short:max-w-[24em] short:text-base";
 const navLink = "leading-11 underline-offset-6 hover:underline";
@@ -101,7 +101,7 @@ export default function App({ lang }: { lang: Lang }) {
             <h2 className="display text-[clamp(3rem,6.6vw,6rem)] leading-[1.04] lang-en:text-[clamp(2.5rem,4.9vw,4.75rem)] [&>span]:block">
               <Clauses parts={t.install.title} />
             </h2>
-            <a href={`${REPO}/releases`} className="inline-flex min-h-13 items-center self-start rounded-[10px] bg-white px-7 text-lg font-bold text-ink hover:bg-mist">
+            <a href={NPM} className="inline-flex min-h-13 items-center self-start rounded-[10px] bg-white px-7 text-lg font-bold text-ink hover:bg-mist">
               {t.install.releases}
             </a>
             <div className="flex max-w-[560px] flex-col gap-2.5 wide:max-w-[min(560px,47vw)]">

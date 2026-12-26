@@ -28,11 +28,24 @@
 
 需要 Apple 芯片的 Mac 和 macOS 14 或更新版本。
 
-1. 从 [Releases](https://github.com/congwa/VNCue/releases) 下载安装镜像，把 VNCue 拖到“应用程序”。还没有发布版本时，可以[自己构建](CONTRIBUTING.md#构建安装包)。
-2. 在另一台 Mac 上打开“系统设置 › 通用 › 共享 › 屏幕共享”。
-3. 打开 VNCue，点菜单栏图标里的“查找 Mac”。
+1. 用 npm 安装，需要 Node.js 18 或更新版本：
 
-没有经过苹果公证的版本，首次打开会被系统拦下。处理办法见[故障排查](docs/troubleshooting.md#系统提示无法打开-vncue)。
+   ```bash
+   npm install -g @cong_wa/vncue
+   ```
+
+2. 把 VNCue 放进“应用程序”并打开：
+
+   ```bash
+   vncue
+   ```
+
+3. 在另一台 Mac 上打开“系统设置 › 通用 › 共享 › 屏幕共享”。
+4. 点菜单栏图标，选“查找 Mac”。
+
+升级时运行 `npm install -g @cong_wa/vncue@latest`，再运行 `vncue`。卸载时先运行 `vncue uninstall`，再运行 `npm uninstall -g @cong_wa/vncue`。
+
+VNCue 使用临时签名，没有经过苹果公证。也可以[自己构建](CONTRIBUTING.md#构建安装包)。
 
 ## 日常使用
 
@@ -56,4 +69,4 @@ vncue screen
 
 ## 许可
 
-[MIT](LICENSE)
+[PolyForm Noncommercial License 1.0.0](LICENSE)。源码公开，允许非商业用途的使用、修改和分发；不允许商业使用。

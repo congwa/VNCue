@@ -28,11 +28,24 @@ The other Mac doesn't need VNCue, only its sharing switches turned on. VNCue use
 
 Requires a Mac with Apple silicon and macOS 14 or later.
 
-1. Download the disk image from [Releases](https://github.com/congwa/VNCue/releases) and drag VNCue to Applications. If nothing has been released yet, you can [build it yourself](CONTRIBUTING.md#构建安装包).
-2. On the other Mac, turn on System Settings › General › Sharing › Screen Sharing.
-3. Open VNCue and choose Find a Mac from the menu bar icon.
+1. Install with npm. Node.js 18 or later is required:
 
-macOS blocks builds that Apple has not notarized the first time you open them. See [Troubleshooting](docs/en/troubleshooting.md#macos-says-it-cannot-open-vncue).
+   ```bash
+   npm install -g @cong_wa/vncue
+   ```
+
+2. Put VNCue in Applications and open it:
+
+   ```bash
+   vncue
+   ```
+
+3. On the other Mac, turn on System Settings › General › Sharing › Screen Sharing.
+4. Click the menu bar icon and choose Find a Mac.
+
+To upgrade, run `npm install -g @cong_wa/vncue@latest`, then `vncue`. To uninstall, run `vncue uninstall`, then `npm uninstall -g @cong_wa/vncue`.
+
+VNCue is ad-hoc signed and not notarized by Apple. You can also [build it yourself](CONTRIBUTING.md#构建安装包).
 
 ## Everyday use
 
@@ -54,4 +67,4 @@ The menu bar icon shows the connection: a solid line is wired, dots are wireless
 
 ## License
 
-[MIT](LICENSE)
+[PolyForm Noncommercial License 1.0.0](LICENSE). The source is publicly available and may be used, modified and distributed for noncommercial purposes. Commercial use is not permitted.

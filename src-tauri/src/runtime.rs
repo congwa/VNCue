@@ -453,7 +453,7 @@ impl Runtime {
             }
             Command::CancelUpdate => updater::cancel(&self.app, &self.handle),
             Command::ManualDownload => on_main(|| {
-                open::open_https(updater::RELEASES);
+                open::open_https(updater::DOWNLOAD);
             }),
             Command::Quit => self.windows.quit(),
             other => tracing::warn!(?other, "没有处理的操作"),

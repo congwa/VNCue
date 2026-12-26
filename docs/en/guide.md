@@ -60,7 +60,7 @@ Exporting shows you the content first. Full addresses and device names are hidde
 
 ## Command line
 
-Install `vncue` in Settings › Advanced. It is linked in `/usr/local/bin`, or in `~/.local/bin` if that is not writable. The second location must be in your `PATH`.
+With the npm version, `vncue` is ready to use. Otherwise, install it in Settings › Advanced. It is linked in `/usr/local/bin`, or in `~/.local/bin` if that is not writable. The second location must be in your `PATH`.
 
 | Command | What it does |
 |---|---|
