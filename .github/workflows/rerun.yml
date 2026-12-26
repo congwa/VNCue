@@ -1,0 +1,78 @@
+name: 重跑
+
+# GitHub 没有空闲机器时，任务排队约 15 分钟就会被取消，排队时限无法设置。
+# 这里只重跑这种情况，最多 19 次，连同第一次合计可等待约 5 小时；有任务真正失败，或是人为取消的，都不处理。
+# 同一分支已有更新的运行时也不处理：CI 会取消同一分支的旧运行，重跑旧的会把新的挤掉。
+on:
+  workflow_run:
+    workflows: [CI, 发布]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency: rerun-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: 没有分到机器时重跑
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          limit=19
+          last=0
+          while true; do
+            if ! state="$(gh api "$repo/actions/runs/$RUN_ID" -q '"\(.status) \(.conclusion) \(.run_attempt)"')"; then
+              sleep 30
+              continue
+            fi
+            read -r status conclusion attempt <<<"$state"
+            if [[ "$status" != completed || "$attempt" -le "$last" ]]; then
+              sleep 30
+              continue
+            fi
+            if [[ "$conclusion" == success ]]; then
+              echo "第 $attempt 次运行已通过"
+              exit 0
+            fi
+            jobs="$(gh api "$repo/actions/runs/$RUN_ID/jobs?per_page=100" -q '.jobs[] | "\(.id) \(.conclusion)"')"
+            if grep -qE ' (failure|timed_out)$' <<<"$jobs"; then
+              echo "有任务真正失败，不重跑"
+              exit 0
+            fi
+            unassigned=0
+            while read -r id result; do
+              [[ "$result" == cancelled ]] || continue
+              notes="$(gh api "$repo/check-runs/$id/annotations" -q '.[].message')"
+              if [[ "$notes" == *"not acquired by Runner"* ]]; then
+                unassigned=$((unassigned + 1))
+              fi
+            done <<<"$jobs"
+            if [[ "$unassigned" -eq 0 ]]; then
+              echo "不是因为没有分到机器，不重跑"
+              exit 0
+            fi
+            if [[ "$attempt" -gt "$limit" ]]; then
+              echo "::warning::已重跑 $limit 次，仍有 $unassigned 个任务没有分到机器"
+              exit 0
+            fi
+            newest="$(gh api -X GET "$repo/actions/workflows/$WORKFLOW_ID/runs" -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 -q '.workflow_runs[0].id')"
+            if [[ "$newest" != "$RUN_ID" ]]; then
+              echo "$BRANCH 已有更新的运行，不重跑"
+              exit 0
+            fi
+            echo "$unassigned 个任务没有分到机器，开始第 $attempt 次重跑"
+            gh api -X POST "$repo/actions/runs/$RUN_ID/rerun-failed-jobs" >/dev/null
+            last="$attempt"
+          done

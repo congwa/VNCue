@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # 发布时由 release.yml 调用。
+  workflow_call:
 
 permissions:
   contents: read
@@ -82,8 +84,15 @@ jobs:
       - run: pnpm package
       - run: node scripts/check-bundle.mjs
       - run: node npm/test.mjs
+      - run: pnpm package:npm && npm pack ./target/npm/vncue --pack-destination target/npm
       - uses: actions/upload-artifact@v4
         with:
           name: VNCue-adhoc
           path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+      # 打成压缩包再上传：直接上传文件夹会丢失可执行权限。
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm
+          path: target/npm/*.tgz
           if-no-files-found: error

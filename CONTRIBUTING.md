@@ -107,23 +107,9 @@ node scripts/check-bundle.mjs
 
 后两行没有配置时，“关于”里只提供手动下载。更新签名密钥与苹果证书分开保管，不要提交到仓库。
 
-## 发布到 npm
+## 发布新版本
 
-同一个版本号在 npm 上只能使用一次。先更新 `package.json` 和 `Cargo.toml` 里的版本号与变更日志，再构建并核对安装包，然后：
-
-```bash
-pnpm package:npm
-```
-
-```bash
-node npm/test.mjs --launch
-```
-
-测试在临时目录里走一遍安装、打开、更新和移除，不访问 npm。发布前需要 `npm login`：
-
-```bash
-npm publish ./target/npm/vncue --access public
-```
+推送版本标签后，GitHub Actions 会自动测试、打包，并发布到 GitHub Release 和 npm。见[发布流程](docs/releasing.md)。用户能感知的改动，请写进 [CHANGELOG.md](CHANGELOG.md) 的“未发布”。
 
 ## 示例和截图
 
