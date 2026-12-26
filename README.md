@@ -6,7 +6,7 @@
 
 **macOS 菜单栏应用，用来打开另一台 Mac 的屏幕、终端和文件。**
 
-**简体中文** · [English](README.en.md)
+[官网](https://congwa.github.io/VNCue/zh/) · **简体中文** · [English](README.en.md)
 
 </div>
 

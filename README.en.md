@@ -6,7 +6,7 @@
 
 **A macOS menu bar app that opens the screen, terminal and files of another Mac.**
 
-[简体中文](README.md) · **English**
+[Website](https://congwa.github.io/VNCue/) · [简体中文](README.md) · **English**
 
 </div>
 

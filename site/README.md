@@ -1,5 +1,7 @@
 # VNCue 官网
 
+线上地址：<https://congwa.github.io/VNCue/>
+
 Vite、React、Tailwind CSS 与 three.js。
 
 ```bash
@@ -14,7 +16,7 @@ pnpm dev
 SITE_URL=https://example.com/ pnpm build
 ```
 
-产物在 `dist/`，部署时上传整个目录。英文在 `/`，中文在 `/zh/`。不设 `SITE_URL` 也能构建，但不会写入分享图和站点地图。
+产物在 `dist/`。`site/` 的改动合并到 `main` 后，[部署流程](../.github/workflows/pages.yml)会自动构建并发布到 `gh-pages` 分支，也可以在 GitHub Actions 里手动运行。英文在 `/`，中文在 `/zh/`。不设 `SITE_URL` 也能构建，但不会写入分享图和站点地图。
 
 - `src/content.ts`：中英文文案。改动标题后，`dev` 和 `build` 会重新生成标题字体。
 - `src/scene/shapes.ts`：各种 Mac 的方块造型和表情。
