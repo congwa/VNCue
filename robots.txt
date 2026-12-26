@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://congwa.github.io/VNCue/sitemap.xml
