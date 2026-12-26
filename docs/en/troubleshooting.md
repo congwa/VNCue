@@ -34,9 +34,13 @@ You can also copy the address, press <kbd>⌘K</kbd> in Finder and paste it ther
 
 This happens after a reinstall or a new computer. Check the fingerprint on the other Mac itself before you change `known_hosts`. VNCue never edits it for you.
 
+The fingerprint saved in VNCue will not match either, and the Mac's page says the SSH fingerprint changed. Click Verify Fingerprint… and confirm the new one to connect again.
+
 ## Nothing opens when I plug in
 
 All of these must be true: Open when plugged in is on for that Mac, its SSH fingerprint is verified, your screen is unlocked and no session is active. Starting VNCue, waking the Mac or closing the window yourself does not count as plugging in.
+
+If VNCue says the fingerprint couldn't be verified, check that Remote Login is on in the other Mac's Sharing settings. You can still click Open in the notification to connect yourself.
 
 ## The shortcut does nothing
 

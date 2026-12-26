@@ -113,7 +113,7 @@ function Problem({ diagnosis: { device, service, problem, checks } }: { diagnosi
       </Button>,
     );
   if (problem === "identityUnknown") step(t.whichOne, () => go("device", device));
-  else if (problem === "identityChanged") step(t.verify, () => go("device", device, "more"));
+  else if (problem === "identityChanged") step(t.verifyFingerprint, () => go("device", device));
   else if (problem === "manualOnly") step(t.copyAddress, () => void run({ type: "copyAddress", device, service }));
   else if (problem === "needsWire" || problem === "chosenDown") {
     step(t.route, () => go("device", device, "more"));

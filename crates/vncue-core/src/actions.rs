@@ -19,7 +19,7 @@ pub fn primary(device: &str, primary: Primary) -> Option<Command> {
         Primary::SwitchToWired { .. } => connect(device, Via::Wired),
         Primary::ContinueOn { link } => connect(device, Via::Once(link)),
         Primary::Search => Command::Refresh,
-        Primary::PickIdentity => Command::OpenWindow { page: Page::Device, device: Some(device.to_owned()) },
+        Primary::PickIdentity | Primary::VerifyIdentity => Command::OpenWindow { page: Page::Device, device: Some(device.to_owned()) },
     })
 }
 

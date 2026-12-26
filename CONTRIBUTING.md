@@ -35,7 +35,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-然后打开 `http://localhost:1420/?scene=wired`。其他场景见 `src/dev/demo.ts`。
+然后打开 `http://localhost:1420/?scene=wired`。其他场景见 `crates/vncue-core/src/engine_scenes.rs`，由状态机算出后写入 `src/dev/scenes.json`。
 
 运行完整应用：
 
@@ -67,10 +67,10 @@ pnpm test
 pnpm build
 ```
 
-- 改了 Rust 与前端之间的消息后，重新生成类型：`UPDATE_CONTRACT=1 cargo test -p vncue-core contract`。
+- 改了 Rust 与前端之间的消息、共用文案或选路规则后，重新生成前端的类型、文案和示例数据：`UPDATE_CONTRACT=1 cargo test -p vncue-core`。忘记更新时测试会失败。
 - 改了依赖后，更新许可清单：`pnpm licenses`。
 - 改了选路或自动打开的规则，要在 `crates/vncue-core/src/engine_tests.rs` 里补一段事件回放。
-- 文案要同时有中文和英文。
+- 文案要同时有中文和英文。菜单、通知和命令行也会用到的写在 `crates/vncue-core/src/text.rs`，只在窗口里出现的写在 `src/lib/i18n.ts`。
 
 窗口的打开、关闭和越权命令由自检覆盖。它在真实窗口里运行，需要偏好目录里至少有一台设备：
 

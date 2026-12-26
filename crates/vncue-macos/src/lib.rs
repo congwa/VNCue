@@ -2,6 +2,7 @@
 
 #![cfg(target_os = "macos")]
 
+pub mod clock;
 pub mod dnssd;
 pub mod keyscan;
 pub mod login;

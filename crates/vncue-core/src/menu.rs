@@ -96,6 +96,7 @@ fn primary_item(s: &Snapshot, d: &DeviceView) -> Item {
         Primary::Search => (lang.t(T::SearchAgain).into(), "arrow.clockwise"),
         Primary::Retry => (lang.t(T::TryAgain).into(), "arrow.clockwise"),
         Primary::PickIdentity => (lang.t(T::WhichOne).into(), icon_symbol(d.config.icon)),
+        Primary::VerifyIdentity => (lang.t(T::VerifyFingerprint).into(), "key"),
     };
     let mut item = Item::new(label, symbol);
     if matches!(d.primary, Primary::Open | Primary::Return) && !s.facts.shortcut_taken {
@@ -240,7 +241,7 @@ fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
     out.extend(window_retry(s));
     let service = |label: T, symbol, service| {
         let item = Item::new(lang.t(label), symbol);
-        let usable = d.primary != Primary::PickIdentity && d.routes.iter().any(|r| r.address.is_some());
+        let usable = d.services.contains(&service);
         Entry::Item(if usable { item.run(Command::Connect { device: id.clone(), service, via: Via::Best }) } else { item })
     };
     out.extend([
@@ -279,7 +280,7 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
     let service = |label: T, symbol, service| {
         let rows = devices.iter().map(|d| {
             let mut item = Item::new(d.config.name.clone(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
-            if d.glyph != Glyph::Offline && d.primary != Primary::PickIdentity {
+            if d.services.contains(&service) {
                 item = item.run(Command::Connect { device: d.config.id.clone(), service, via: Via::Best });
             }
             Entry::Item(item)

@@ -62,7 +62,7 @@ export type Access = "unknown" | "granted" | "denied";
 
 export type FailReason = "appFailed" | "serviceOff" | "silent" | "wireTimeout" | "noRoute" | "needsWire" | "chosenDown" | "manualOnly" | "identityUnknown" | "identityChanged" | "canceled";
 
-export type Primary = { "kind": "open" } | { "kind": "opening" } | { "kind": "openWhenReady", armed: boolean, } | { "kind": "return" } | { "kind": "switchToWired", link: Link, } | { "kind": "continueOn", link: Link, } | { "kind": "openWhenWired", armed: boolean, } | { "kind": "search" } | { "kind": "retry" } | { "kind": "pickIdentity" };
+export type Primary = { "kind": "open" } | { "kind": "opening" } | { "kind": "openWhenReady", armed: boolean, } | { "kind": "return" } | { "kind": "switchToWired", link: Link, } | { "kind": "continueOn", link: Link, } | { "kind": "openWhenWired", armed: boolean, } | { "kind": "search" } | { "kind": "retry" } | { "kind": "pickIdentity" } | { "kind": "verifyIdentity" };
 
 export type Secondary = { "kind": "useNow", link: Link, } | { "kind": "useOnce", link: Link, } | { "kind": "showReason" } | { "kind": "copyAddress" };
 
@@ -83,6 +83,14 @@ policy: RoutePolicy, glyph: Glyph, link: Link | null, latencyMs: number | null, 
  * 主按钮要执行的操作，菜单和窗口共用。正在打开时为空。
  */
 action: Command | null, secondary: Secondary | null, alternative: Command | null, session: SessionView, failure: FailReason | null, identity: Array<IdentityCandidate>, 
+/**
+ * 现在可以打开的服务。界面据此启用按钮，不自行判断。
+ */
+services: Array<Service>, 
+/**
+ * 与保存的不同时，新读到的 SSH 指纹。
+ */
+changedFingerprint: string | null, 
 /**
  * 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
  */

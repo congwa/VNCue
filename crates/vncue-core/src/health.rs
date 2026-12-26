@@ -78,6 +78,10 @@ impl Health {
         self.oks
     }
 
+    pub fn consecutive_fails(&self) -> u8 {
+        self.fails
+    }
+
     pub fn last_at(&self) -> Option<Millis> {
         self.samples.back().map(|s| s.at)
     }

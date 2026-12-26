@@ -1,6 +1,24 @@
 import type { CommandError, FailReason, InvalidInput, Lang, Link, Reason, RoutePolicy, Service } from "./contract";
+import { shared } from "./shared";
+
+/** 菜单、通知和命令行也会用到的文案只写在 Rust 里，少一项这里就报错。 */
+type Shared = Record<
+  Lang,
+  {
+    words: Record<string, string>;
+    links: Record<Link, string>;
+    useNow: Record<Link, string>;
+    useOnce: Record<Link, string>;
+    continueOn: Record<Link, string>;
+    services: Record<Service, string>;
+    reasons: Record<Reason, string>;
+    failures: Record<Service, Record<FailReason, string>>;
+  }
+>;
+const common = shared satisfies Shared;
 
 const zh = {
+  ...common.zh.words,
   // 侧边栏
   allMacs: "全部设备",
   findMac: "查找 Mac",
@@ -10,33 +28,11 @@ const zh = {
   add: "添加",
   addName: (name: string) => `添加 ${name}`,
   // 连接
-  openScreen: "打开屏幕共享",
-  open: "打开",
   returnTo: "回到",
-  returnToScreen: "回到屏幕共享",
-  opening: "正在打开…",
-  openWhenReady: "接好后自动打开",
-  openWhenWired: "插线后自动打开",
-  waiting: "正在等待，点此取消",
-  switchToWired: "改用有线",
   endOldFirst: "先结束旧的会话，再重新连接",
-  searchAgain: "重新查找",
-  tryAgain: "再试一次",
-  whichOne: "选是哪一台…",
-  continueOn: (link: string) => `用 ${link} 继续`,
-  useNow: (link: string) => `现在用 ${link}`,
-  useOnce: (link: string) => `这次用 ${link}`,
   showReason: "查看原因",
-  copyAddress: "复制地址",
   copied: "已复制",
-  sshTerminal: "SSH 终端",
-  sharedFolders: "共享文件夹",
   // 状态
-  inUse: "使用中",
-  handedOff: "已交给系统",
-  offline: "离线",
-  identifying: "识别中",
-  needsAttention: "要处理",
   dropped: "已断开",
   // 设备页
   autoOpen: "插线时自动打开",
@@ -49,9 +45,6 @@ const zh = {
   back: "返回",
   // 更多
   name: "名称",
-  route: "线路",
-  automatic: "自动选择",
-  wiredOnly: "仅限有线",
   followDefault: "跟随默认",
   sshUser: "SSH 用户名",
   currentUser: "当前用户",
@@ -91,6 +84,10 @@ const zh = {
   copyKeyCommand: "复制查看命令",
   same: "一样",
   done: "好",
+  changedTitle: "SSH 指纹变了",
+  changedNote: "换过电脑或重装过系统时会这样。如果都没有，先不要连接。核对之前 VNCue 不会连接这台 Mac。",
+  changedSaved: "之前保存的",
+  changedFound: "现在读到的",
   // 身份
   identityTitle: "哪一台是你的？",
   seenBefore: "上次用过",
@@ -112,7 +109,6 @@ const zh = {
   emptyNote: "系统设置 › 通用 › 共享。打开后会自动出现",
   screenSharing: "屏幕共享",
   deniedTitle: "允许 VNCue 使用本地网络",
-  localNetwork: "本地网络",
   openSystemSettings: "打开系统设置",
   doneTitle: "点这里就能连",
   host: "主机名或地址",
@@ -133,7 +129,6 @@ const zh = {
   chartLabel: (parts: string) => `延迟曲线：${parts}`,
   wiredAbsent: "未插线",
   wifiAbsent: "未发现",
-  notConnected: "未连接",
   down: "不通",
   measured: (seconds: number) => (seconds < 3 ? "刚刚测量" : seconds < 60 ? `${seconds} 秒前测量` : `${Math.floor(seconds / 60)} 分钟前测量`),
   switchDevice: "切换设备",
@@ -203,6 +198,7 @@ const zh = {
 export type Texts = typeof zh;
 
 const en: Texts = {
+  ...common.en.words,
   allMacs: "All Macs",
   findMac: "Find a Mac",
   diagnose: "Diagnostics",
@@ -210,32 +206,10 @@ const en: Texts = {
   about: "About",
   add: "Add",
   addName: (name) => `Add ${name}`,
-  openScreen: "Open Screen Sharing",
-  open: "Open",
   returnTo: "Return",
-  returnToScreen: "Return to Screen Sharing",
-  opening: "Opening…",
-  openWhenReady: "Open When Connected",
-  openWhenWired: "Open When Plugged In",
-  waiting: "Waiting, Click to Cancel",
-  switchToWired: "Switch to Wired",
   endOldFirst: "End the current session first, then reconnect",
-  searchAgain: "Search Again",
-  tryAgain: "Try Again",
-  whichOne: "Choose Which Mac…",
-  continueOn: (link) => `Continue on ${link}`,
-  useNow: (link) => `Use ${link} Now`,
-  useOnce: (link) => `Use ${link} This Time`,
   showReason: "Show Reason",
-  copyAddress: "Copy Address",
   copied: "Copied",
-  sshTerminal: "SSH Terminal",
-  sharedFolders: "Shared Folders",
-  inUse: "In Use",
-  handedOff: "Handed Off",
-  offline: "Offline",
-  identifying: "Identifying",
-  needsAttention: "Needs Attention",
   dropped: "Disconnected",
   autoOpen: "Open when plugged in",
   autoOpenNeedsTrust: "SSH fingerprint not verified yet, so you’ll only get a reminder",
@@ -246,9 +220,6 @@ const en: Texts = {
   more: "More",
   back: "Back",
   name: "Name",
-  route: "Route",
-  automatic: "Automatic",
-  wiredOnly: "Wired Only",
   followDefault: "Use Default",
   sshUser: "SSH user name",
   currentUser: "Current user",
@@ -287,6 +258,10 @@ const en: Texts = {
   copyKeyCommand: "Copy Command",
   same: "It Matches",
   done: "Done",
+  changedTitle: "The SSH fingerprint changed",
+  changedNote: "This happens when that Mac was replaced or reinstalled. If neither happened, don’t connect yet. VNCue won’t connect to this Mac until you verify it.",
+  changedSaved: "Saved before",
+  changedFound: "Seen now",
   identityTitle: "Which one is yours?",
   seenBefore: "Used before",
   firstSeen: "New",
@@ -306,7 +281,6 @@ const en: Texts = {
   emptyNote: "System Settings › General › Sharing. It will show up here by itself",
   screenSharing: "Screen Sharing",
   deniedTitle: "Allow VNCue to use your local network",
-  localNetwork: "Local Network",
   openSystemSettings: "Open System Settings",
   doneTitle: "Click here to connect",
   host: "Host name or address",
@@ -326,7 +300,6 @@ const en: Texts = {
   chartLabel: (parts) => `Latency: ${parts}`,
   wiredAbsent: "No cable",
   wifiAbsent: "Not found",
-  notConnected: "Not connected",
   down: "Unreachable",
   measured: (s) => (s < 3 ? "Measured just now" : s < 60 ? `Measured ${s} s ago` : `Measured ${Math.floor(s / 60)} min ago`),
   switchDevice: "Switch Mac",
@@ -394,51 +367,13 @@ const all = { zh, en };
 
 export const texts = (lang: Lang): Texts => all[lang];
 
-const links: Record<Lang, Record<Link, string>> = {
-  zh: { usb: "USB 直连", thunderbolt: "雷雳网桥", ethernet: "有线网", wifi: "Wi‑Fi", other: "其他网络", tailscale: "Tailscale" },
-  en: { usb: "USB Direct", thunderbolt: "Thunderbolt Bridge", ethernet: "Ethernet", wifi: "Wi‑Fi", other: "Other Network", tailscale: "Tailscale" },
-};
-export const linkName = (lang: Lang, link: Link) => links[lang][link];
-
-const services: Record<Lang, Record<Service, string>> = {
-  zh: { screen: "屏幕共享", ssh: "SSH", files: "文件夹" },
-  en: { screen: "Screen Sharing", ssh: "SSH", files: "Folders" },
-};
-export const serviceName = (lang: Lang, service: Service) => services[lang][service];
-
-const reasons: Record<Reason, [string, string]> = {
-  direct: ["已选有线，直连优先", "Wired: direct link comes first"],
-  wired: ["已选有线，没有直连", "Wired: no direct link"],
-  wifiNoWire: ["已选 Wi‑Fi，没有插线", "Wi‑Fi: no cable connected"],
-  wifiWireDown: ["已选 Wi‑Fi，有线不通", "Wi‑Fi: wired link is down"],
-  tailscale: ["已选 Tailscale，局域网不可用", "Tailscale: local network unavailable"],
-  otherNetwork: ["已选其他网络，类型无法确认", "Other network: type unknown"],
-  chosen: ["你指定的线路", "Route chosen by you"],
-  identifying: ["正在识别线路", "Identifying routes"],
-  needsWire: ["仅限有线，没有插线", "Wired only: no cable connected"],
-  chosenDown: ["指定的线路不可用", "The selected route is unavailable"],
-  serviceSilent: ["找到了对方，但没回应", "Found, but not responding"],
-  noPath: ["没有可用线路", "No route available"],
-};
-export const reasonText = (lang: Lang, reason: Reason) => reasons[reason][lang === "zh" ? 0 : 1];
-
-export function failureText(lang: Lang, service: Service, reason: FailReason): string {
-  const s = serviceName(lang, service);
-  const table: Record<FailReason, [string, string]> = {
-    appFailed: [`${s}没有打开`, `${s} didn’t open`],
-    serviceOff: [`对方没有打开${s}`, `${s} is off on the other Mac`],
-    silent: ["对方没有回应", "The other Mac didn’t respond"],
-    wireTimeout: ["有线还没准备好", "Wired connection not ready"],
-    noRoute: ["没有可用线路", "No route available"],
-    needsWire: ["没插线", "No cable connected"],
-    chosenDown: ["指定的线路不可用", "The selected route is unavailable"],
-    manualOnly: ["只有 IPv6 链路本地地址，请复制地址后手动连接", "Only a link-local IPv6 address is available. Copy it and connect manually"],
-    identityUnknown: ["有同名设备，先选是哪一台", "Several Macs share this name. Choose yours first"],
-    identityChanged: ["SSH 指纹和保存的不一样，先核对", "The SSH fingerprint doesn’t match the saved one"],
-    canceled: ["已取消", "Canceled"],
-  };
-  return table[reason][lang === "zh" ? 0 : 1];
-}
+export const linkName = (lang: Lang, link: Link) => common[lang].links[link];
+export const useNowText = (lang: Lang, link: Link) => common[lang].useNow[link];
+export const useOnceText = (lang: Lang, link: Link) => common[lang].useOnce[link];
+export const continueOnText = (lang: Lang, link: Link) => common[lang].continueOn[link];
+export const serviceName = (lang: Lang, service: Service) => common[lang].services[service];
+export const reasonText = (lang: Lang, reason: Reason) => common[lang].reasons[reason];
+export const failureText = (lang: Lang, service: Service, reason: FailReason) => common[lang].failures[service][reason];
 
 const invalid: Record<InvalidInput, [string, string]> = {
   name: ["换一个名称", "Try another name"],

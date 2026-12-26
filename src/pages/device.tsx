@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { useState } from "react";
+import { FingerprintDialog } from "@/components/dialogs";
 import { Icon, type IconName } from "@/components/icon";
 import { Group, Row, RowButton, Screen } from "@/components/layout";
 import { GlyphIcon, Hero, statusText } from "@/components/link-art";
@@ -37,10 +38,10 @@ export function DevicePage({ d }: { d: DeviceView }) {
   const go = useUi((u) => u.go);
   const id = d.config.id;
   if (d.primary.kind === "pickIdentity") return <Identity d={d} />;
+  if (d.primary.kind === "verifyIdentity") return <Changed d={d} />;
 
   const connect = (service: Service) => run({ type: "connect", device: id, service, via: { kind: "best" } });
-  const reachable = d.link !== null && d.glyph !== "offline";
-  const caption = d.latencyMs !== null && reachable ? formatMs(d.latencyMs) : statusText(t, d);
+  const caption = d.latencyMs !== null && d.glyph !== "offline" ? formatMs(d.latencyMs) : statusText(t, d);
   const note = d.failure
     ? failureText(lang, "screen", d.failure)
     : d.primary.kind === "switchToWired"
@@ -74,8 +75,8 @@ export function DevicePage({ d }: { d: DeviceView }) {
         )}
       </div>
       <div className="flex gap-2 pb-3">
-        <Round icon="terminal" label={t.sshTerminal} disabled={!reachable} onClick={() => void connect("ssh")} />
-        <Round icon="folder" label={t.sharedFolders} disabled={!reachable} onClick={() => void connect("files")} />
+        <Round icon="terminal" label={t.sshTerminal} disabled={!d.services.includes("ssh")} onClick={() => void connect("ssh")} />
+        <Round icon="folder" label={t.sharedFolders} disabled={!d.services.includes("files")} onClick={() => void connect("files")} />
       </div>
       <Group className="w-full max-w-[420px]">
         <Row icon="cable" title={t.autoOpen} note={d.autoOpenNeedsTrust ? t.autoOpenNeedsTrust : undefined}>
@@ -103,6 +104,42 @@ function wiredLatency(d: DeviceView): string {
   const link = d.primary.kind === "switchToWired" ? d.primary.link : null;
   const ms = d.routes.find((r) => r.link === link)?.latencyMs;
   return ms == null ? "" : `，${formatMs(ms)}`;
+}
+
+/** SSH 指纹和保存的不同：说明原因并对比，只有核对新指纹才能恢复连接。 */
+function Changed({ d }: { d: DeviceView }) {
+  const t = useT();
+  const go = useUi((u) => u.go);
+  const [open, setOpen] = useState(false);
+  return (
+    <Screen id="changed" className="items-center justify-center gap-6">
+      <Icon name={d.config.icon} size={84} weight={0.8} />
+      <div className="flex max-w-[440px] flex-col items-center gap-2 text-center">
+        <h1 className="text-2xl leading-8 font-semibold">{t.changedTitle}</h1>
+        <p className="text-muted-foreground">{t.changedNote}</p>
+      </div>
+      <dl className="flex w-full max-w-[440px] flex-col gap-3 rounded-xl bg-card px-4 py-3.5" data-selectable>
+        {[
+          [t.changedSaved, d.config.sshFingerprint],
+          [t.changedFound, d.changedFingerprint],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="font-mono text-xs leading-5 break-all">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="flex flex-col items-center gap-2">
+        <Button size="lg" onClick={() => setOpen(true)}>
+          {t.verifyFingerprint}
+        </Button>
+        <Button variant="link" size="link" onClick={() => go("device", d.config.id, "more")}>
+          {t.more}
+        </Button>
+      </div>
+      <FingerprintDialog d={d} open={open} onClose={() => setOpen(false)} />
+    </Screen>
+  );
 }
 
 /** 有同名设备：由用户确认是哪一台，确认前不自动连接。 */

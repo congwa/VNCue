@@ -61,14 +61,24 @@ pub enum FailReason {
 pub enum Primary {
     Open,
     Opening,
-    OpenWhenReady { armed: bool },
+    OpenWhenReady {
+        armed: bool,
+    },
     Return,
-    SwitchToWired { link: Link },
-    ContinueOn { link: Link },
-    OpenWhenWired { armed: bool },
+    SwitchToWired {
+        link: Link,
+    },
+    ContinueOn {
+        link: Link,
+    },
+    OpenWhenWired {
+        armed: bool,
+    },
     Search,
     Retry,
     PickIdentity,
+    /// SSH 指纹和保存的不同，核对前不连接。
+    VerifyIdentity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +159,10 @@ pub struct DeviceView {
     pub session: SessionView,
     pub failure: Option<FailReason>,
     pub identity: Vec<IdentityCandidate>,
+    /// 现在可以打开的服务。界面据此启用按钮，不自行判断。
+    pub services: Vec<Service>,
+    /// 与保存的不同时，新读到的 SSH 指纹。
+    pub changed_fingerprint: Option<String>,
     /// 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
     pub auto_open_needs_trust: bool,
     /// 屏幕共享的三条线路，供菜单和设备页使用。

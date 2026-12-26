@@ -81,15 +81,15 @@ function Card({ d, onRemove }: { d: DeviceView; onRemove: () => void }) {
         </article>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-52">
-        <ContextMenuItem disabled={off} onSelect={() => connect("screen")}>
+        <ContextMenuItem disabled={!d.services.includes("screen")} onSelect={() => connect("screen")}>
           <Icon name="screen" size={16} />
           {t.openScreen}
         </ContextMenuItem>
-        <ContextMenuItem disabled={off} onSelect={() => connect("ssh")}>
+        <ContextMenuItem disabled={!d.services.includes("ssh")} onSelect={() => connect("ssh")}>
           <Icon name="terminal" size={16} />
           {t.sshTerminal}
         </ContextMenuItem>
-        <ContextMenuItem disabled={off} onSelect={() => connect("files")}>
+        <ContextMenuItem disabled={!d.services.includes("files")} onSelect={() => connect("files")}>
           <Icon name="folder" size={16} />
           {t.sharedFolders}
         </ContextMenuItem>
