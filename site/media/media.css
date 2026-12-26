@@ -1,0 +1,34 @@
+* { box-sizing: border-box; margin: 0; }
+body { overflow: hidden; background: #0c0c0d; color: #fff; font-family: system-ui, "PingFang SC", sans-serif; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* 图标：四周留白与系统图标一致。 */
+body.icon { width: 1024px; height: 1024px; background: transparent; }
+body.icon .tile { position: absolute; inset: 100px; border-radius: 186px; overflow: hidden; background: linear-gradient(#f4f4f5, #dcdcde); }
+body.icon .tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 5px rgb(0 0 0 / 9%); }
+
+/* 动图：一块笔记本桌面，上面是菜单栏。 */
+body.demo { width: 1200px; height: 675px; }
+.bar { position: absolute; inset: 0 0 auto; height: 46px; background: #242426; display: flex; align-items: center; justify-content: flex-end; gap: 34px; padding-right: 40px; font-size: 19px; font-weight: 600; }
+.bar b { margin-right: auto; padding-left: 40px; font: 800 24px "Bricolage Grotesque Variable"; letter-spacing: -0.03em; }
+.bar .icon { display: grid; place-items: center; height: 46px; width: 74px; }
+.bar .icon.open { background: #4a4a4d; }
+.menu { position: absolute; top: 52px; right: 60px; width: 372px; padding: 9px; border-radius: 14px; background: #2c2c2e; border: 1px solid #4a4a4d; font-size: 21px; line-height: 46px; transform-origin: 70% 0; }
+.menu div { display: flex; justify-content: space-between; padding: 0 15px; border-radius: 8px; white-space: pre; }
+.menu .head { line-height: 1.35; padding-block: 8px 10px; display: block; font-weight: 700; }
+.menu .head small { display: block; font-size: 17px; font-weight: 500; color: #b9b9bb; }
+.menu .hot { background: #16b657; }
+.menu span { color: #b9b9bb; }
+.menu .hot span { color: #fff; }
+.menu hr { border: 0; border-top: 1px solid #4a4a4d; margin: 6px 14px; }
+.cursor { position: absolute; width: 34px; height: 40px; z-index: 5; }
+.caption { position: absolute; left: 40px; bottom: 34px; font: 800 50px/1.1 "Bricolage Grotesque Variable", "VNCue Heading SC", "PingFang SC", sans-serif; letter-spacing: -0.03em; }
+.speed { position: absolute; left: 40px; top: 74px; font: 700 30px "JetBrains Mono Variable", monospace; display: flex; gap: 14px; align-items: center; }
+.speed i { width: 18px; height: 18px; border-radius: 5px; }
+
+/* 分享预览图。 */
+body.og { width: 1280px; height: 640px; }
+body.og .card { position: absolute; inset: 0; padding: 60px 72px; display: flex; flex-direction: column; justify-content: space-between; }
+body.og b { font: 800 34px "Bricolage Grotesque Variable"; letter-spacing: -0.03em; }
+body.og h1 { font: 800 70px/1.06 "Bricolage Grotesque Variable"; letter-spacing: -0.035em; }
+body.og p { font-size: 27px; font-weight: 600; color: #cfcfd1; }

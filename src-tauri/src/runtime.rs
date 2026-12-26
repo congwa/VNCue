@@ -1,0 +1,596 @@
+//! 后台任务：唯一持有状态机，串行处理全部输入，执行它要求的动作。
+
+use crate::store::Store;
+use crate::tray::{Tray, on_main};
+use crate::window::Windows;
+use crate::{cli_install, shortcut, updater};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+use tauri::ipc::Channel;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use vncue_core::command::{Command, CommandError, Page, Source, Via};
+use vncue_core::engine::{Ack, Effect, Engine, Event};
+use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, match_name};
+use vncue_core::model::{Link, Millis, Service};
+use vncue_core::prefs::{Language, SettingChange, Settings};
+use vncue_core::text::{Lang, T};
+use vncue_core::view::{Access, Facts, FailReason, Push, PushBody, Snapshot};
+use vncue_macos::{dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
+
+const OBSERVE: Duration = Duration::from_secs(3);
+/// 刚启动时，命令行最多等这么久让线路测出结论。
+const CLI_SETTLE: Millis = 4_000;
+const MAX_PROBES: usize = 16;
+
+type CommandResult = Result<(), CommandError>;
+
+enum Msg {
+    Event(Event),
+    Command(Source, Command, Option<oneshot::Sender<CommandResult>>),
+    Cli(Action, oneshot::Sender<Reply>),
+    Attach(u64, Channel<Push>),
+    Detach(u64),
+    Resync,
+    Push(PushBody),
+    Report(bool, oneshot::Sender<String>),
+    Facts(Box<dyn FnOnce(&mut Facts) + Send>),
+    Stop(oneshot::Sender<()>),
+}
+
+#[derive(Clone)]
+pub struct Handle(mpsc::UnboundedSender<Msg>);
+
+impl Handle {
+    fn send(&self, msg: Msg) {
+        // 退出过程中接收端已关闭，丢弃即可。
+        let _ = self.0.send(msg);
+    }
+
+    pub fn event(&self, event: Event) {
+        self.send(Msg::Event(event));
+    }
+
+    pub fn command(&self, source: Source, command: Command) {
+        self.send(Msg::Command(source, command, None));
+    }
+
+    pub async fn run(&self, source: Source, command: Command) -> CommandResult {
+        let (tx, rx) = oneshot::channel();
+        self.send(Msg::Command(source, command, Some(tx)));
+        rx.await.unwrap_or(Err(CommandError::NotAllowed))
+    }
+
+    pub async fn cli(&self, action: Action) -> Reply {
+        let (tx, rx) = oneshot::channel();
+        self.send(Msg::Cli(action, tx));
+        rx.await.unwrap_or(Reply::Error { code: ErrorCode::Failed, message: "VNCue 正在退出。".into() })
+    }
+
+    pub async fn report(&self, full: bool) -> String {
+        let (tx, rx) = oneshot::channel();
+        self.send(Msg::Report(full, tx));
+        rx.await.unwrap_or_default()
+    }
+
+    pub fn attach(&self, window: u64, channel: Channel<Push>) {
+        self.send(Msg::Attach(window, channel));
+    }
+
+    pub fn detach(&self, window: u64) {
+        self.send(Msg::Detach(window));
+    }
+
+    pub fn resync(&self) {
+        self.send(Msg::Resync);
+    }
+
+    pub fn push(&self, body: PushBody) {
+        self.send(Msg::Push(body));
+    }
+
+    pub fn facts(&self, change: impl FnOnce(&mut Facts) + Send + 'static) {
+        self.send(Msg::Facts(Box::new(change)));
+    }
+
+    pub async fn stop(&self) {
+        let (tx, rx) = oneshot::channel();
+        self.send(Msg::Stop(tx));
+        let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+    }
+}
+
+struct Attached {
+    window: u64,
+    seq: u64,
+    channel: Channel<Push>,
+    last: Option<Snapshot>,
+}
+
+/// 等线路测出结论后再回答的命令行请求。
+struct Waiting {
+    action: Action,
+    until: Millis,
+    reply: oneshot::Sender<Reply>,
+}
+
+struct Runtime {
+    app: AppHandle,
+    handle: Handle,
+    engine: Engine,
+    discovery: Discovery,
+    tray: Arc<Tray>,
+    windows: Windows,
+    notifier: Option<Notifier>,
+    attached: Option<Attached>,
+    waiting: Vec<Waiting>,
+    requests: HashMap<u64, (String, Service, oneshot::Sender<Reply>)>,
+    probes: Arc<Semaphore>,
+    seen_running: bool,
+}
+
+pub fn now() -> Millis {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as Millis)
+}
+
+fn language(settings: &Settings) -> Lang {
+    match settings.language {
+        Language::Zh => Lang::Zh,
+        Language::En => Lang::En,
+        Language::Auto if open::prefers_chinese() => Lang::Zh,
+        Language::Auto => Lang::En,
+    }
+}
+
+/// 建立通道。先有句柄，菜单、窗口和系统订阅才能引用它。
+pub fn channel() -> (Handle, Receiver) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (Handle(tx), Receiver(rx))
+}
+
+pub struct Receiver(mpsc::UnboundedReceiver<Msg>);
+
+pub struct Parts {
+    pub app: AppHandle,
+    pub handle: Handle,
+    pub store: Store,
+    pub prefs: vncue_core::prefs::Prefs,
+    pub tray: Arc<Tray>,
+    pub windows: Windows,
+}
+
+pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
+    let Parts { app, handle, store, prefs, tray, windows } = parts;
+    let settings = prefs.settings.clone();
+    let mut engine = Engine::new(prefs, &net::local_host(), Box::new(move |p| store.save(p)));
+    if cfg!(debug_assertions) && std::env::var_os("VNCUE_ALLOW_SELF").is_some() {
+        engine.allow_self();
+    }
+    let discovery = {
+        let handle = handle.clone();
+        Discovery::new(move |event| handle.event(event))
+    };
+    let notifier = {
+        let handle = handle.clone();
+        Notifier::new(move |payload| {
+            if let Ok(command) = serde_json::from_str(&payload) {
+                handle.command(Source::Notification, command);
+            }
+        })
+    };
+    let facts = Facts {
+        version: app.package_info().version.to_string(),
+        lang: language(&settings),
+        update: updater::initial(),
+        login: login::state(),
+        shortcut_taken: !shortcut::replace(&app, None, settings.shortcut.as_deref()),
+        cli_path: cli_install::installed(),
+        window_failed: false,
+    };
+    let mut rt = Runtime {
+        app,
+        handle: handle.clone(),
+        engine,
+        discovery,
+        tray,
+        windows,
+        notifier,
+        attached: None,
+        waiting: vec![],
+        requests: HashMap::new(),
+        probes: Arc::new(Semaphore::new(MAX_PROBES)),
+        seen_running: false,
+    };
+    rt.windows.set_theme(settings.appearance);
+    // 首次读取的接口和锁屏状态是起点，不算插线。
+    rt.engine.handle(Event::Facts { facts: Box::new(facts) }, now());
+    rt.engine.handle(Event::Locked { locked: power::locked() }, now());
+    rt.engine.handle(Event::Ifaces { ifaces: net::snapshot() }, now());
+    let watcher = {
+        let handle = handle.clone();
+        net::Watcher::new(move || handle.event(Event::Ifaces { ifaces: net::snapshot() }))
+    };
+    rt.engine.start(now());
+    rt.settle();
+
+    let mut observe = tokio::time::interval(OBSERVE);
+    observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let wake = rt.engine.next_wake().map(|at| Duration::from_millis(at.saturating_sub(now()).max(1)));
+        let watching = rt.engine.has_live_session() || rt.attached.is_some();
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(msg) = msg else { break };
+                if let Msg::Stop(done) = msg {
+                    drop(watcher);
+                    rt.discovery.stop();
+                    let _ = done.send(());
+                    break;
+                }
+                rt.receive(msg);
+                // 已经排队的消息一并处理，只发布一次结果。
+                for _ in 0..64 {
+                    match rx.try_recv() {
+                        Ok(Msg::Stop(done)) => {
+                            drop(watcher);
+                            rt.discovery.stop();
+                            let _ = done.send(());
+                            return;
+                        }
+                        Ok(msg) => rt.receive(msg),
+                        Err(_) => break,
+                    }
+                }
+            }
+            () = sleep(wake) => rt.engine.handle(Event::Tick, now()),
+            _ = observe.tick(), if watching => rt.observe(),
+        }
+        rt.settle();
+    }
+}
+
+async fn sleep(d: Option<Duration>) {
+    match d {
+        Some(d) => tokio::time::sleep(d).await,
+        None => std::future::pending().await,
+    }
+}
+
+impl Runtime {
+    fn receive(&mut self, msg: Msg) {
+        match msg {
+            Msg::Event(event) => {
+                match &event {
+                    Event::Ifaces { .. } | Event::Woke => self.discovery.refresh_hosts(),
+                    Event::MenuOpen { open: true } => self.observe(),
+                    _ => {}
+                }
+                self.engine.handle(event, now());
+            }
+            Msg::Command(source, command, reply) => {
+                let result = self.command(source, command);
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
+            Msg::Cli(action, reply) => self.waiting.push(Waiting { action, until: now() + CLI_SETTLE, reply }),
+            Msg::Attach(window, channel) => {
+                self.attached = Some(Attached { window, seq: 0, channel, last: None });
+                self.change_facts(|f| f.window_failed = false);
+            }
+            Msg::Detach(window) => {
+                // 迟到的旧窗口消息不影响新窗口。
+                if self.attached.as_ref().is_some_and(|a| a.window == window) {
+                    self.attached = None;
+                    let _ = self.engine.command(
+                        Source::Window,
+                        Command::Watch { device: None, service: Service::Screen, nearby: false },
+                        now(),
+                    );
+                }
+            }
+            Msg::Resync => {
+                if let Some(a) = &mut self.attached {
+                    a.last = None;
+                }
+            }
+            Msg::Push(body) => self.push(body),
+            Msg::Report(full, reply) => {
+                let _ = reply.send(vncue_core::report::build(&self.engine.snapshot(now()), &open::system(), full));
+            }
+            Msg::Facts(change) => self.change_facts(change),
+            Msg::Stop(_) => unreachable!("在主循环处理"),
+        }
+    }
+
+    fn change_facts(&mut self, change: impl FnOnce(&mut Facts)) {
+        let mut facts = self.engine.facts().clone();
+        change(&mut facts);
+        self.engine.handle(Event::Facts { facts: Box::new(facts) }, now());
+    }
+
+    fn observe(&mut self) {
+        let (seen, app_running) = sessions::observe();
+        if app_running || self.seen_running {
+            self.engine.handle(Event::Sessions { seen, app_running }, now());
+        }
+        self.seen_running = app_running;
+    }
+
+    /// 涉及系统登记的设置先向系统登记，成功后再保存，保存失败则撤回。
+    fn command(&mut self, source: Source, command: Command) -> CommandResult {
+        let before = self.engine.prefs().settings.clone();
+        match &command {
+            Command::Change { change: SettingChange::LaunchAtLogin(on) } => {
+                if !login::set(*on) {
+                    return Err(CommandError::SaveFailed);
+                }
+                let result = self.engine.command(source, command.clone(), now()).map(|_| ());
+                if result.is_err() {
+                    login::set(before.launch_at_login);
+                }
+                self.change_facts(|f| f.login = login::state());
+                return result;
+            }
+            Command::Change { change: SettingChange::Shortcut(new) } => {
+                if !shortcut::replace(&self.app, before.shortcut.as_deref(), new.as_deref()) {
+                    return Err(CommandError::ShortcutTaken);
+                }
+                let result = self.engine.command(source, command.clone(), now()).map(|_| ());
+                if result.is_err() {
+                    shortcut::replace(&self.app, new.as_deref(), before.shortcut.as_deref());
+                }
+                self.change_facts(|f| f.shortcut_taken = false);
+                return result;
+            }
+            Command::InstallCli => {
+                let path = cli_install::install().map_err(|message| CommandError::Failed { message })?;
+                self.change_facts(|f| f.cli_path = Some(path));
+                return Ok(());
+            }
+            _ => {}
+        }
+        let reset = command == Command::ResetSettings;
+        let empty = self.engine.prefs().devices.is_empty();
+        if command == Command::ConnectDefault && empty {
+            // 还没有设备时，快捷键带用户去添加。
+            self.windows.show(Page::Find, None);
+            return Ok(());
+        }
+        self.engine.command(source, command, now())?;
+        let after = self.engine.prefs().settings.clone();
+        if reset {
+            if before.launch_at_login {
+                login::set(false);
+            }
+            let ok = shortcut::replace(&self.app, before.shortcut.as_deref(), after.shortcut.as_deref());
+            self.change_facts(|f| {
+                f.login = login::state();
+                f.shortcut_taken = !ok;
+            });
+        }
+        if before.appearance != after.appearance {
+            self.windows.set_theme(after.appearance);
+        }
+        if before.language != after.language {
+            self.change_facts(|f| f.lang = language(&after));
+        }
+        Ok(())
+    }
+
+    /// 执行动作、回答命令行，再把同一份快照发给菜单和窗口。
+    fn settle(&mut self) {
+        for effect in self.engine.take_effects() {
+            self.execute(effect);
+        }
+        self.answer_cli();
+        for effect in self.engine.take_effects() {
+            self.execute(effect);
+        }
+        let snapshot = self.engine.snapshot(now());
+        self.tray.apply(&snapshot);
+        self.publish(snapshot);
+    }
+
+    fn execute(&mut self, effect: Effect) {
+        let handle = self.handle.clone();
+        match effect {
+            Effect::Browse => self.discovery.browse(),
+            Effect::WatchHost(host) => self.discovery.watch_host(host),
+            Effect::UnwatchHost(host) => self.discovery.unwatch_host(host),
+            Effect::Probe { path, generation, verify } => {
+                let slots = self.probes.clone();
+                tokio::spawn(async move {
+                    let _slot = slots.acquire_owned().await;
+                    let outcome = probe::probe(&path, verify).await;
+                    handle.event(Event::Probed { path, generation, verify, outcome });
+                });
+            }
+            Effect::Open { request, path, url, .. } => {
+                let service = path.service;
+                on_main(move || open::open(service, &url, move |ok| handle.event(Event::Opened { request, ok })));
+            }
+            Effect::Activate(service) => on_main(move || {
+                open::activate(service);
+            }),
+            Effect::Copy(text) => on_main(move || {
+                open::copy(&text);
+            }),
+            Effect::Notify(n) => {
+                if let Some(notifier) = &self.notifier {
+                    let payload = serde_json::to_string(&n.command).expect("操作总能序列化");
+                    notifier.send(&n.id, &n.title, &n.button, &payload);
+                }
+            }
+            Effect::Finished { request, result } => self.finished(request, result),
+            Effect::ScanFingerprint { device, addr, port } => {
+                tokio::spawn(async move {
+                    let fingerprint = keyscan::fingerprint(addr, port).await;
+                    handle.event(Event::Fingerprint { device, addr, fingerprint });
+                });
+            }
+            Effect::RefreshTailnet => {
+                tokio::spawn(async move { handle.event(Event::Tailnet { state: tailscale::state().await }) });
+            }
+            Effect::Show { page, device } => self.windows.show(page, device),
+            Effect::App(command) => self.app_command(command),
+        }
+    }
+
+    fn app_command(&mut self, command: Command) {
+        match command {
+            Command::OpenPrivacySettings => on_main(|| {
+                open::open_settings(open::Pane::LocalNetwork);
+            }),
+            Command::OpenLoginSettings => on_main(login::open_settings),
+            Command::CheckUpdate => updater::check(&self.app, &self.handle),
+            Command::DownloadUpdate => updater::download(&self.app, &self.handle),
+            Command::InstallUpdate { now } => {
+                if updater::choose(&self.app, now) && now {
+                    self.windows.quit();
+                }
+            }
+            Command::CancelUpdate => updater::cancel(&self.app, &self.handle),
+            Command::ManualDownload => on_main(|| {
+                open::open_https(updater::DOWNLOAD);
+            }),
+            Command::Quit => self.windows.quit(),
+            other => tracing::warn!(?other, "没有处理的操作"),
+        }
+    }
+
+    // ---- 窗口 ----
+
+    fn push(&mut self, body: PushBody) {
+        if let Some(a) = &mut self.attached {
+            a.seq += 1;
+            let _ = a.channel.send(Push { window: a.window, seq: a.seq, body });
+        }
+    }
+
+    fn publish(&mut self, mut snapshot: Snapshot) {
+        let Some(a) = &mut self.attached else { return };
+        // 时间和版本每次都变，只比较真正的内容。
+        let (version, time) = (std::mem::take(&mut snapshot.version), std::mem::take(&mut snapshot.now));
+        if a.last.as_ref() == Some(&snapshot) {
+            return;
+        }
+        a.last = Some(snapshot.clone());
+        snapshot.version = version;
+        snapshot.now = time;
+        self.push(PushBody::Snapshot { snapshot: Box::new(snapshot) });
+    }
+
+    // ---- 命令行 ----
+
+    fn answer_cli(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let time = now();
+        let settling = self.engine.settling(time);
+        for w in std::mem::take(&mut self.waiting) {
+            let plain_connect = matches!(w.action, Action::Connect { print_only: false, .. });
+            // 连接请求由状态机自己等待，其余等线路测出结论。
+            if settling && time < w.until && !plain_connect {
+                self.waiting.push(w);
+            } else {
+                self.answer(w.action, w.reply);
+            }
+        }
+    }
+
+    fn answer(&mut self, action: Action, reply: oneshot::Sender<Reply>) {
+        let snapshot = self.engine.snapshot(now());
+        let lang = snapshot.facts.lang;
+        let result = match action {
+            Action::Status => Ok(Reply::Status {
+                lang,
+                devices: snapshot
+                    .devices
+                    .iter()
+                    .map(|d| StatusLine {
+                        name: d.config.name.clone(),
+                        is_default: d.is_default,
+                        link: d.link,
+                        latency_ms: d.latency_ms,
+                        state: d.glyph,
+                    })
+                    .collect(),
+            }),
+            Action::Connect { service, device, wired, print_only } => match pick(&snapshot, device.as_deref()) {
+                Err(e) => Err(e),
+                Ok((id, _)) if print_only => self
+                    .engine
+                    .address(&id, service, wired, now())
+                    .map(|address| Reply::Address { address })
+                    .map_err(|r| Reply::Error { code: ErrorCode::Unavailable, message: lang.failure(service, r) }),
+                Ok((id, name)) => {
+                    let via = if wired { Via::Wired } else { Via::Best };
+                    match self.engine.command(Source::Cli, Command::Connect { device: id, service, via }, now()) {
+                        Ok(Ack::Started(request)) => {
+                            self.requests.insert(request, (name, service, reply));
+                            return;
+                        }
+                        _ => Err(Reply::Error { code: ErrorCode::Failed, message: lang.failure(service, FailReason::NoRoute) }),
+                    }
+                }
+            },
+            Action::Diagnose { device } => pick(&snapshot, device.as_deref()).and_then(|(id, name)| {
+                let d = self
+                    .engine
+                    .diagnose(&id, Service::Screen, now())
+                    .ok_or(Reply::Error { code: ErrorCode::NotFound, message: String::new() })?;
+                let mut checks = vec![Check { label: lang.t(T::LocalNetwork).into(), ok: snapshot.access != Access::Denied, detail: None }];
+                checks.extend(d.checks.iter().map(|c| Check {
+                    label: lang.service(c.service).into(),
+                    ok: c.ok == Some(true),
+                    detail: (c.ok == Some(false)).then(|| {
+                        let off = c.error == Some(vncue_core::model::ProbeError::Refused);
+                        lang.failure(c.service, if off { FailReason::ServiceOff } else { FailReason::Silent })
+                    }),
+                }));
+                Ok(Reply::Diagnosis { device: name, checks, reason: lang.reason(d.reason).into(), lang })
+            }),
+        };
+        let _ = reply.send(result.unwrap_or_else(|e| e));
+    }
+
+    fn finished(&mut self, request: u64, result: Result<Link, FailReason>) {
+        let Some((device, service, reply)) = self.requests.remove(&request) else { return };
+        let lang = self.engine.facts().lang;
+        let _ = reply.send(match result {
+            Ok(link) => Reply::HandedOff { device, link, lang },
+            Err(reason) => {
+                let code = match reason {
+                    FailReason::IdentityUnknown | FailReason::IdentityChanged => ErrorCode::NeedsIdentity,
+                    FailReason::AppFailed => ErrorCode::Failed,
+                    _ => ErrorCode::Unavailable,
+                };
+                Reply::Error { code, message: lang.failure(service, reason) }
+            }
+        });
+    }
+}
+
+/// 按名称找设备，不写名称时用默认设备。
+fn pick(s: &Snapshot, query: Option<&str>) -> Result<(String, String), Reply> {
+    let lang = s.facts.lang;
+    if s.devices.is_empty() {
+        return Err(Reply::Error { code: ErrorCode::NoDevice, message: lang.t(T::CliNoDevice).into() });
+    }
+    let ids = match query {
+        None => s.default_device.as_deref().into_iter().collect(),
+        Some(q) => {
+            let names: Vec<(&str, &str)> = s.devices.iter().map(|d| (d.config.id.as_str(), d.config.name.as_str())).collect();
+            match_name(&names, q)
+        }
+    };
+    let name = |id: &str| s.devices.iter().find(|d| d.config.id == id).map(|d| d.config.name.clone()).unwrap_or_default();
+    match ids.as_slice() {
+        [id] => Ok(((*id).to_owned(), name(id))),
+        [] => Err(Reply::Error { code: ErrorCode::NotFound, message: lang.not_found(query.unwrap_or_default()) }),
+        many => Err(Reply::Ambiguous { candidates: many.iter().map(|id| name(id)).collect(), lang }),
+    }
+}

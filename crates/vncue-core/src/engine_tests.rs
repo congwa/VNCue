@@ -1,0 +1,988 @@
+//! 事件回放：用虚拟时钟和虚拟网络驱动状态机。
+
+use super::*;
+use crate::menu::{self, Entry, Item};
+use crate::prefs::SettingChange;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+const USB: u32 = 4;
+const WIFI: u32 = 1;
+const TAIL: u32 = 9;
+
+struct Sim {
+    e: Engine,
+    now: Millis,
+    /// 每个地址的回应，缺省为超时。
+    net: HashMap<(IpAddr, u16), Outcome>,
+    pending: VecDeque<(Millis, Event)>,
+    opened: Vec<String>,
+    notices: Vec<Notice>,
+    finished: Vec<(u64, Result<Link, FailReason>)>,
+    copied: Vec<String>,
+    shown: Vec<Page>,
+    activated: usize,
+    probes: usize,
+    scans: usize,
+    open_ok: bool,
+    fingerprint: Option<String>,
+    disk_ok: Arc<AtomicBool>,
+    saved: Arc<Mutex<Vec<Prefs>>>,
+}
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+fn iface(index: u32, name: &str, link: Link, addr: &str) -> Iface {
+    Iface { index, name: name.into(), link, active: true, addrs: [ip(addr)].into() }
+}
+
+fn wifi() -> Iface {
+    iface(WIFI, "en0", Link::Wifi, "192.168.1.10")
+}
+
+fn usb() -> Iface {
+    iface(USB, "en4", Link::Usb, "169.254.1.1")
+}
+
+fn fp(c: &str) -> String {
+    format!("SHA256:{}", c.repeat(43))
+}
+
+impl Sim {
+    fn new(prefs: Prefs) -> Self {
+        let disk_ok = Arc::new(AtomicBool::new(true));
+        let saved = Arc::new(Mutex::new(vec![]));
+        let (ok, log) = (disk_ok.clone(), saved.clone());
+        let saver = move |p: &Prefs| {
+            let good = ok.load(Ordering::Relaxed);
+            if good {
+                log.lock().unwrap().push(p.clone());
+            }
+            good
+        };
+        let e = Engine::new(prefs, "macbook.local", Box::new(saver));
+        let mut sim = Sim {
+            e,
+            now: 1_000_000,
+            net: HashMap::new(),
+            pending: VecDeque::new(),
+            opened: vec![],
+            notices: vec![],
+            finished: vec![],
+            copied: vec![],
+            shown: vec![],
+            activated: 0,
+            probes: 0,
+            scans: 0,
+            open_ok: true,
+            fingerprint: None,
+            disk_ok,
+            saved,
+        };
+        sim.e.start(sim.now);
+        sim.drain();
+        sim
+    }
+
+    /// 已收藏若干台设备，Wi-Fi 已连上。
+    fn with_devices(names: &[&str]) -> Self {
+        let mut prefs = Prefs::default();
+        for (i, name) in names.iter().enumerate() {
+            push_device(
+                &mut prefs,
+                Device { name: (*name).into(), hosts: vec![format!("mac{i}.local")], instance: Some((*name).into()), ..Default::default() },
+            );
+        }
+        let mut sim = Sim::new(prefs);
+        sim.ifaces(vec![wifi()]);
+        sim
+    }
+
+    fn send(&mut self, event: Event) {
+        self.e.handle(event, self.now);
+        self.drain();
+    }
+
+    fn ifaces(&mut self, list: Vec<Iface>) {
+        self.send(Event::Ifaces { ifaces: list });
+    }
+
+    fn drain(&mut self) {
+        for effect in self.e.take_effects() {
+            match effect {
+                Effect::Probe { path, generation, verify } => {
+                    self.probes += 1;
+                    let outcome = self.net.get(&(path.addr, path.port)).copied().unwrap_or(Outcome::Err(ProbeError::Timeout));
+                    let delay = match outcome {
+                        Outcome::Ok { micros } => micros / 1000 + 1,
+                        Outcome::Err(ProbeError::Timeout) => 1_500,
+                        Outcome::Err(_) => 2,
+                    };
+                    self.pending.push_back((self.now + delay, Event::Probed { path, generation, verify, outcome }));
+                }
+                Effect::Open { request, url, .. } => {
+                    self.opened.push(url);
+                    self.pending.push_back((self.now + 50, Event::Opened { request, ok: self.open_ok }));
+                }
+                Effect::ScanFingerprint { device, addr, .. } => {
+                    self.scans += 1;
+                    self.pending.push_back((self.now + 80, Event::Fingerprint { device, addr, fingerprint: self.fingerprint.clone() }));
+                }
+                Effect::Notify(n) => self.notices.push(n),
+                Effect::Finished { request, result } => self.finished.push((request, result)),
+                Effect::Copy(text) => self.copied.push(text),
+                Effect::Show { page, .. } => self.shown.push(page),
+                Effect::Activate(_) => self.activated += 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// 推进虚拟时间，期间按到期顺序送达探测结果和定时器。
+    fn run(&mut self, ms: Millis) {
+        let end = self.now + ms;
+        for _ in 0..100_000 {
+            let next = self.pending.iter().enumerate().min_by_key(|(i, (at, _))| (*at, *i)).map(|(i, (at, _))| (i, *at));
+            let wake = self.e.next_wake().map(|w| w.max(self.now + 1));
+            match (next, wake) {
+                (Some((i, at)), w) if at <= end && w.is_none_or(|w| at <= w) => {
+                    self.now = self.now.max(at);
+                    let (_, event) = self.pending.remove(i).unwrap();
+                    self.send(event);
+                }
+                (_, Some(w)) if w <= end => {
+                    self.now = w;
+                    self.send(Event::Tick);
+                }
+                _ => {
+                    self.now = end;
+                    return;
+                }
+            }
+        }
+        panic!("定时器没有收敛");
+    }
+
+    fn found(&mut self, host: &str, instance: &str, ifindex: u32, addr: &str) {
+        for service in Service::ALL {
+            let key = RecordKey { service, instance: instance.into(), domain: "local.".into(), ifindex };
+            let record = Record { key, host: format!("{host}."), port: service.default_port(), addrs: [ip(addr)].into(), generation: 0 };
+            self.send(Event::Found { record });
+        }
+    }
+
+    fn lost(&mut self, instance: &str, ifindex: u32) {
+        for service in Service::ALL {
+            self.send(Event::Lost { key: RecordKey { service, instance: instance.into(), domain: "local.".into(), ifindex } });
+        }
+    }
+
+    fn reachable(&mut self, addr: &str, ms: u64) {
+        for service in Service::ALL {
+            self.net.insert((ip(addr), service.default_port()), Outcome::Ok { micros: ms * 1000 });
+        }
+    }
+
+    fn unreachable(&mut self, addr: &str) {
+        self.net.retain(|(a, _), _| *a != ip(addr));
+    }
+
+    /// 第 `i` 台设备在 Wi-Fi 上可用。
+    fn on_wifi(&mut self, i: usize) {
+        let addr = format!("192.168.1.{}", 20 + i);
+        self.reachable(&addr, 40);
+        let name = self.e.prefs().devices[i].name.clone();
+        self.found(&format!("mac{i}.local"), &name, WIFI, &addr);
+    }
+
+    fn plug(&mut self) {
+        self.ifaces(vec![wifi(), usb()]);
+    }
+
+    fn wire(&mut self, i: usize) {
+        let addr = format!("169.254.2.{}", 1 + i);
+        self.reachable(&addr, 1);
+        let name = self.e.prefs().devices[i].name.clone();
+        self.found(&format!("mac{i}.local"), &name, USB, &addr);
+    }
+
+    fn unplug(&mut self) {
+        self.ifaces(vec![wifi()]);
+    }
+
+    fn cmd(&mut self, command: Command) -> Result<Ack, CommandError> {
+        self.cmd_from(Source::Menu, command)
+    }
+
+    fn cmd_from(&mut self, source: Source, command: Command) -> Result<Ack, CommandError> {
+        let r = self.e.command(source, command, self.now);
+        self.drain();
+        r
+    }
+
+    fn screen(&mut self, id: &str, via: Via) {
+        self.cmd(Command::Connect { device: id.into(), service: Service::Screen, via }).unwrap();
+    }
+
+    fn snap(&self) -> Snapshot {
+        self.e.snapshot(self.now)
+    }
+
+    fn dev(&self, id: &str) -> DeviceView {
+        self.snap().devices.into_iter().find(|d| d.config.id == id).unwrap()
+    }
+
+    fn menu(&self) -> Vec<Entry> {
+        menu::build(&self.snap())
+    }
+
+    fn labels(&self) -> Vec<String> {
+        labels(&self.menu())
+    }
+
+    fn click(&mut self, label: &str) {
+        let item = find(&self.menu(), label).unwrap_or_else(|| panic!("菜单里没有 {label}：{:?}", self.labels()));
+        self.cmd(item.command.unwrap_or_else(|| panic!("{label} 不可点"))).unwrap();
+    }
+
+    fn observe(&mut self, addr: &str, ifindex: u32) {
+        self.send(Event::Sessions {
+            seen: vec![Seen { service: Service::Screen, remote: ip(addr), port: 5900, ifindex }],
+            app_running: true,
+        });
+    }
+}
+
+fn labels(entries: &[Entry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Item(i) => Some(i.label.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn find(entries: &[Entry], label: &str) -> Option<Item> {
+    entries.iter().find_map(|e| match e {
+        Entry::Item(i) if i.label == label => Some(i.clone()),
+        Entry::Item(i) => find(&i.children, label),
+        _ => None,
+    })
+}
+
+fn one() -> Sim {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.on_wifi(0);
+    s.run(2_000);
+    s
+}
+
+// ---- 菜单状态表的十种情况 ----
+
+#[test]
+fn state_ready_opens_the_verified_address() {
+    let mut s = one();
+    let labels = s.labels();
+    assert_eq!(labels, ["打开屏幕共享", "SSH 终端", "共享文件夹", "线路", "更多"]);
+    s.click("打开屏幕共享");
+    assert_eq!(s.snap().icon, Glyph::Opening);
+    s.run(200);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+    assert_eq!(s.finished.last().unwrap().1, Ok(Link::Wifi));
+}
+
+#[test]
+fn state_identifying_waits_for_the_wire_then_opens_once() {
+    let mut s = one();
+    s.plug();
+    s.run(500);
+    assert_eq!(s.labels()[..2], ["接好后自动打开", "现在用 Wi‑Fi"]);
+    assert_eq!(s.snap().icon, Glyph::Identifying);
+    s.click("接好后自动打开");
+    s.run(1_000);
+    assert!(s.opened.is_empty(), "不能抢先走 Wi-Fi");
+    s.wire(0);
+    s.run(1_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    s.unplug();
+    s.send(Event::Sessions { seen: vec![], app_running: false });
+    s.run(15_000);
+    s.plug();
+    s.wire(0);
+    s.run(20_000);
+    assert_eq!(s.opened.len(), 1, "只等待这一次");
+}
+
+#[test]
+fn state_identifying_can_choose_wifi_right_away() {
+    let mut s = one();
+    s.plug();
+    s.run(500);
+    s.click("现在用 Wi‑Fi");
+    s.run(300);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+}
+
+#[test]
+fn state_live_returns_without_a_second_session() {
+    let mut s = one();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.observe("192.168.1.20", WIFI);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+    s.run(60_000);
+    s.click("回到屏幕共享");
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (1, 1));
+}
+
+#[test]
+fn state_live_on_wifi_offers_the_wire() {
+    let mut s = one();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.observe("192.168.1.20", WIFI);
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    assert_eq!(s.labels()[0], "改用有线");
+    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线已接好", "改用有线")]);
+    assert_eq!(s.opened.len(), 1, "由用户决定何时重连");
+    s.click("改用有线");
+    s.run(300);
+    assert_eq!(s.opened.last().unwrap(), "vnc://169.254.2.1");
+}
+
+#[test]
+fn state_live_wire_pulled_offers_wifi() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    s.notices.clear();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.observe("169.254.2.1", USB);
+    s.unplug();
+    s.lost("我的 Mac mini", USB);
+    s.run(1_000);
+    assert!(s.notices.is_empty(), "短时断开先等恢复");
+    s.run(2_000);
+    assert_eq!(s.labels()[0], "用 Wi‑Fi 继续");
+    assert_eq!(s.snap().icon, Glyph::Dropped);
+    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线断开了", "用 Wi‑Fi")]);
+    assert_eq!(s.opened.len(), 1);
+    s.click("用 Wi‑Fi 继续");
+    s.run(300);
+    assert_eq!(s.opened.last().unwrap(), "vnc://192.168.1.20");
+}
+
+#[test]
+fn state_wired_only_without_a_cable() {
+    let mut s = one();
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    assert_eq!(s.labels()[..2], ["插线后自动打开", "这次用 Wi‑Fi"]);
+    s.click("这次用 Wi‑Fi");
+    s.run(300);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+    assert_eq!(s.e.prefs().devices[0].route, Some(RoutePolicy::WiredOnly), "例外一次，不改设置");
+}
+
+#[test]
+fn state_wired_only_can_wait_for_the_cable() {
+    let mut s = one();
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    s.click("插线后自动打开");
+    s.run(120_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.labels()[0], "正在等待，点此取消");
+    s.plug();
+    s.wire(0);
+    s.run(2_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+}
+
+#[test]
+fn state_offline_offers_search_and_reason() {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.run(2_000);
+    assert_eq!(s.labels()[..2], ["重新查找", "查看原因…"]);
+    assert_eq!(s.snap().icon, Glyph::Offline);
+    s.click("查看原因…");
+    assert_eq!(s.shown, [Page::Diagnose]);
+}
+
+#[test]
+fn state_service_off_offers_retry_and_address() {
+    let mut s = one();
+    s.net.insert((ip("192.168.1.20"), 5900), Outcome::Err(ProbeError::Refused));
+    s.click("打开屏幕共享");
+    s.run(500);
+    assert_eq!(s.labels()[..2], ["再试一次", "复制地址"]);
+    assert_eq!(s.snap().icon, Glyph::Attention);
+    assert_eq!(s.dev("d1").failure, Some(FailReason::ServiceOff));
+    assert_eq!(s.notices.last().unwrap().title, "对方没有打开屏幕共享");
+    s.click("复制地址");
+    assert_eq!(s.copied, ["192.168.1.20"]);
+    s.reachable("192.168.1.20", 40);
+    s.click("再试一次");
+    s.run(500);
+    assert_eq!(s.opened.len(), 1);
+}
+
+#[test]
+fn state_same_name_on_another_host_pauses_everything() {
+    let mut s = Sim::with_devices(&["Mac mini"]);
+    s.reachable("192.168.1.66", 5);
+    s.found("other.local", "Mac mini (2)", WIFI, "192.168.1.66");
+    s.run(1_000);
+    assert_eq!(s.labels()[0], "选是哪一台…");
+    s.screen("d1", Via::Best);
+    s.run(5_000);
+    assert!(s.opened.is_empty());
+    s.cmd(Command::ConfirmIdentity { device: "d1".into(), host: "other.local".into() }).unwrap();
+    s.run(1_000);
+    assert_eq!(s.labels()[0], "打开屏幕共享");
+}
+
+#[test]
+fn state_window_failure_keeps_connecting_available() {
+    let mut s = one();
+    s.send(Event::Facts { facts: Box::new(Facts { window_failed: true, ..Default::default() }) });
+    assert_eq!(s.labels()[..2], ["打开屏幕共享", "重新打开管理窗口"]);
+}
+
+// ---- 首次使用与权限 ----
+
+#[test]
+fn nothing_is_browsed_until_the_user_asks() {
+    let mut e = Engine::new(Prefs::default(), "macbook.local", Box::new(|_| true));
+    e.start(0);
+    assert!(e.take_effects().is_empty());
+    e.command(Source::Window, Command::StartSearch, 1).unwrap();
+    assert!(e.take_effects().contains(&Effect::Browse));
+}
+
+#[test]
+fn denied_access_points_to_system_settings() {
+    let mut s = Sim::new(Prefs::default());
+    s.cmd(Command::StartSearch).unwrap();
+    s.send(Event::Access { access: Access::Denied });
+    assert_eq!(s.labels(), ["去系统设置打开…", "设置…", "退出 VNCue"]);
+    assert_eq!(s.snap().icon, Glyph::Attention);
+}
+
+#[test]
+fn adding_several_marks_one_as_default_and_hides_self() {
+    let mut s = Sim::new(Prefs::default());
+    s.ifaces(vec![wifi()]);
+    s.cmd(Command::StartSearch).unwrap();
+    s.found("a.local", "Mac mini", WIFI, "192.168.1.20");
+    s.found("b.local", "书房 iMac", WIFI, "192.168.1.21");
+    s.found("macbook.local", "我的 MacBook", WIFI, "192.168.1.10");
+    let names: Vec<String> = s.snap().nearby.into_iter().map(|n| n.name).collect();
+    assert_eq!(names, ["Mac mini", "书房 iMac"]);
+    s.cmd(Command::AddDevices { hosts: vec!["a.local".into(), "b.local".into()], default: Some("b.local".into()) }).unwrap();
+    let snap = s.snap();
+    assert_eq!(snap.devices.len(), 2);
+    assert_eq!(snap.default_device.as_deref(), Some("d2"));
+    assert!(snap.nearby.is_empty());
+    assert!(snap.devices.iter().all(|d| !d.config.auto_open));
+}
+
+#[test]
+fn manual_hosts_are_checked_and_not_duplicated() {
+    let mut s = Sim::new(Prefs::default());
+    let add = |h: &str| Command::AddManual { host: h.into(), name: String::new() };
+    assert_eq!(s.cmd(add("vnc://x")), Err(CommandError::Invalid { field: handoff::InvalidInput::Host }));
+    s.cmd(add("mini.local")).unwrap();
+    assert_eq!(s.cmd(add("Mini.local.")), Err(CommandError::AlreadyAdded));
+}
+
+// ---- 多台设备 ----
+
+fn many(n: usize) -> Sim {
+    let names: Vec<String> = (0..n).map(|i| format!("Mac {i}")).collect();
+    let mut s = Sim::with_devices(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    for i in 0..n {
+        s.on_wifi(i);
+    }
+    s.run(2_000);
+    s
+}
+
+#[test]
+fn layout_follows_the_number_of_saved_devices() {
+    assert!(many(1).labels().contains(&"线路".to_string()));
+    for n in [2, 5] {
+        let labels = many(n).labels();
+        assert!(!labels.contains(&"线路".to_string()));
+        assert_eq!(labels.len(), n + 3);
+    }
+    let six = many(6);
+    let labels = six.labels();
+    assert_eq!(labels[..5], ["Mac 0", "Mac 1", "Mac 2", "Mac 3", "全部 6 台"]);
+    assert_eq!(find(&six.menu(), "全部 6 台").unwrap().children.len(), 6);
+}
+
+#[test]
+fn nearby_devices_do_not_change_the_layout() {
+    let mut s = one();
+    s.found("new.local", "会议室 Mac mini", WIFI, "192.168.1.90");
+    assert!(s.labels().contains(&"线路".to_string()));
+    s.on_wifi(0);
+    assert_eq!(s.snap().nearby.len(), 1);
+}
+
+#[test]
+fn default_first_and_offline_last() {
+    let mut s = many(3);
+    s.cmd(Command::SetDefault { device: "d3".into() }).unwrap();
+    assert_eq!(s.labels()[..3], ["Mac 2", "Mac 0", "Mac 1"]);
+    s.lost("Mac 2", WIFI);
+    assert_eq!(s.labels()[..3], ["Mac 0", "Mac 1", "Mac 2"]);
+    assert!(!find(&s.menu(), "Mac 2").unwrap().enabled());
+}
+
+#[test]
+fn clicking_a_row_opens_only_that_device() {
+    let mut s = many(3);
+    s.click("Mac 1");
+    s.run(500);
+    assert_eq!(s.opened, ["vnc://192.168.1.21"]);
+    assert_eq!(s.dev("d1").session, SessionView::None);
+}
+
+#[test]
+fn removing_down_to_one_restores_the_single_layout() {
+    let mut s = many(2);
+    s.cmd(Command::SetRoute { device: "d2".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    s.cmd(Command::Remove { device: "d1".into() }).unwrap();
+    let snap = s.snap();
+    assert_eq!(snap.default_device.as_deref(), Some("d2"));
+    assert_eq!(snap.devices[0].policy, RoutePolicy::WiredOnly);
+    assert!(s.labels().contains(&"线路".to_string()));
+}
+
+#[test]
+fn icon_shows_another_device_working_then_returns() {
+    let mut s = many(2);
+    assert_eq!(s.snap().icon, Glyph::Wireless);
+    s.screen("d2", Via::Best);
+    assert_eq!(s.snap().icon, Glyph::Opening);
+    s.run(500);
+    assert_eq!(s.snap().icon, Glyph::Wireless);
+}
+
+#[test]
+fn several_wires_ready_become_one_notice() {
+    let mut s = many(2);
+    s.plug();
+    s.wire(0);
+    s.wire(1);
+    s.run(3_000);
+    let titles: Vec<&str> = s.notices.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["2 台 Mac 已接好"]);
+    assert_eq!(s.notices[0].button, "选一台");
+}
+
+// ---- 选路与网络变化 ----
+
+#[test]
+fn repeated_clicks_hand_off_once() {
+    let mut s = one();
+    for source in [Source::Menu, Source::Cli, Source::Window, Source::Shortcut] {
+        s.cmd_from(source, Command::Connect { device: "d1".into(), service: Service::Screen, via: Via::Best }).unwrap();
+    }
+    s.run(1_000);
+    assert_eq!(s.opened.len(), 1);
+}
+
+#[test]
+fn moving_the_cable_never_reuses_the_old_address() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    for turn in 0..10u8 {
+        s.unplug();
+        s.unreachable("169.254.2.1");
+        s.run(1_000);
+        assert_eq!(s.dev("d1").link, Some(Link::Wifi));
+        let (index, addr) = if turn % 2 == 0 { (5, format!("169.254.7.{turn}")) } else { (USB, format!("169.254.8.{turn}")) };
+        s.ifaces(vec![wifi(), iface(index, "enX", Link::Usb, "169.254.1.1")]);
+        s.reachable(&addr, 1);
+        s.lost("我的 Mac mini", USB);
+        s.lost("我的 Mac mini", 5);
+        s.found("mac0.local", "我的 Mac mini", index, &addr);
+        s.run(3_000);
+        s.opened.clear();
+        s.send(Event::Sessions { seen: vec![], app_running: false });
+        s.run(11_000);
+        s.send(Event::Sessions { seen: vec![], app_running: false });
+        s.screen("d1", Via::Best);
+        s.run(200);
+        assert_eq!(s.opened, [format!("vnc://{addr}")]);
+        s.unreachable(&addr);
+    }
+}
+
+#[test]
+fn late_probe_results_cannot_revive_an_old_link() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    let path = Path { service: Service::Screen, link: Link::Usb, ifindex: USB, addr: ip("169.254.2.1"), port: 5900 };
+    let old = s.e.path_gen(&path);
+    s.unplug();
+    s.send(Event::Probed { path, generation: old, verify: false, outcome: Outcome::Ok { micros: 100 } });
+    assert_eq!(s.dev("d1").link, Some(Link::Wifi));
+}
+
+#[test]
+fn unplugging_drops_the_wire_immediately() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    assert_eq!(s.snap().icon, Glyph::Wired);
+    s.unplug();
+    assert_eq!(s.snap().icon, Glyph::Wireless);
+}
+
+#[test]
+fn wire_that_never_gets_ready_offers_wifi_instead_of_switching() {
+    let mut s = one();
+    s.plug();
+    s.run(500);
+    s.click("接好后自动打开");
+    s.run(9_000);
+    assert!(s.opened.is_empty());
+    let n = s.notices.last().unwrap();
+    assert_eq!((n.title.as_str(), n.button.as_str()), ("有线还没准备好", "用 Wi‑Fi"));
+    assert_eq!(s.labels()[..2], ["插线后自动打开", "这次用 Wi‑Fi"]);
+}
+
+#[test]
+fn wait_time_is_configurable() {
+    let mut s = one();
+    s.cmd(Command::Change { change: SettingChange::WiredWaitSecs(20) }).unwrap();
+    s.plug();
+    s.run(12_000);
+    assert_eq!(s.labels()[0], "接好后自动打开");
+    s.run(9_000);
+    assert_eq!(s.labels()[0], "打开屏幕共享");
+}
+
+#[test]
+fn a_pinned_link_never_switches_silently() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::Only(Link::Usb)) }).unwrap();
+    s.unreachable("169.254.2.1");
+    s.screen("d1", Via::Best);
+    s.run(5_000);
+    assert!(s.opened.is_empty());
+    assert!(matches!(s.finished.last().unwrap().1, Err(FailReason::Silent)));
+}
+
+#[test]
+fn verification_moves_on_to_the_next_link_when_automatic() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(9_000);
+    s.unreachable("169.254.2.1");
+    s.screen("d1", Via::Best);
+    s.run(3_000);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+}
+
+#[test]
+fn services_are_judged_separately() {
+    let mut s = one();
+    s.net.insert((ip("192.168.1.20"), 22), Outcome::Err(ProbeError::Refused));
+    s.cmd(Command::Refresh).unwrap();
+    s.run(1_000);
+    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Ssh, nearby: false }).unwrap();
+    let checks: Vec<Option<bool>> = s.snap().diagnosis.unwrap().checks.iter().map(|c| c.ok).collect();
+    assert_eq!(checks, [Some(true), Some(false), Some(true)]);
+    s.screen("d1", Via::Best);
+    s.run(300);
+    assert_eq!(s.opened.len(), 1);
+}
+
+#[test]
+fn tailscale_is_only_a_fallback_and_never_with_wired_only() {
+    let mut s = one();
+    s.cmd(Command::SaveDevice {
+        device: "d1".into(),
+        base_rev: 0,
+        draft: crate::prefs::DeviceDraft {
+            name: "我的 Mac mini".into(),
+            route: None,
+            is_default: true,
+            ssh_user: String::new(),
+            ssh_port: None,
+            share: String::new(),
+            tailnet: Some(Tailnet::Node { id: "n1".into(), name: "mini".into() }),
+        },
+    })
+    .unwrap();
+    s.reachable("100.64.0.9", 60);
+    let tail = iface(TAIL, "utun4", Link::Tailscale, "100.64.0.1");
+    s.ifaces(vec![wifi(), tail.clone()]);
+    let nodes = vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online: true }];
+    s.send(Event::Tailnet { state: TailnetState::Running(nodes) });
+    s.run(1_000);
+    assert_eq!(s.dev("d1").link, Some(Link::Wifi));
+    s.lost("我的 Mac mini", WIFI);
+    assert_eq!((s.dev("d1").link, s.dev("d1").reason), (Some(Link::Tailscale), Reason::Tailscale));
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    assert_eq!(s.dev("d1").link, None);
+}
+
+#[test]
+fn scoped_ipv6_only_is_left_to_the_user() {
+    let mut s = Sim::with_devices(&["Mac mini"]);
+    s.reachable("fe80::2", 1);
+    s.found("mac0.local", "Mac mini", WIFI, "fe80::2");
+    s.run(1_000);
+    s.screen("d1", Via::Best);
+    s.run(500);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.dev("d1").failure, Some(FailReason::ManualOnly));
+    s.click("复制地址");
+    assert_eq!(s.copied, ["fe80::2%en0"]);
+}
+
+// ---- 自动打开 ----
+
+fn auto() -> Sim {
+    let mut s = one();
+    s.cmd(Command::SetAutoOpen { device: "d1".into(), on: true }).unwrap();
+    s.fingerprint = Some(fp("a"));
+    s.cmd(Command::ScanFingerprint { device: "d1".into() }).unwrap();
+    s.run(200);
+    s.cmd(Command::TrustFingerprint { device: "d1".into(), fingerprint: fp("a") }).unwrap();
+    s
+}
+
+#[test]
+fn auto_open_runs_once_per_plug_when_trusted() {
+    let mut s = auto();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    // 地址续租、用户关闭窗口都不算再次插线。
+    s.send(Event::Sessions { seen: vec![], app_running: false });
+    let mut renewed = usb();
+    renewed.addrs.insert(ip("10.9.0.2"));
+    s.ifaces(vec![wifi(), renewed]);
+    s.run(40_000);
+    assert_eq!(s.opened.len(), 1);
+}
+
+#[test]
+fn auto_open_is_off_by_default() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.notices.last().unwrap().title, "我的 Mac mini 已接好");
+}
+
+#[test]
+fn auto_open_without_trust_only_reminds() {
+    let mut s = one();
+    s.cmd(Command::SetAutoOpen { device: "d1".into(), on: true }).unwrap();
+    assert!(s.dev("d1").auto_open_needs_trust);
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.notices.len(), 1);
+}
+
+#[test]
+fn auto_open_stops_when_the_fingerprint_changed() {
+    let mut s = auto();
+    s.fingerprint = Some(fp("b"));
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.dev("d1").failure, Some(FailReason::IdentityChanged));
+    assert_eq!(s.e.prefs().devices[0].ssh_fingerprint, Some(fp("a")), "不自动替换");
+}
+
+#[test]
+fn auto_open_skips_lock_screen_launch_and_wake() {
+    let mut s = auto();
+    s.send(Event::Locked { locked: true });
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty());
+
+    let mut s = auto();
+    s.send(Event::Woke);
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty(), "唤醒后出现的线不算插线");
+
+    let prefs = auto().e.prefs().clone();
+    let mut s = Sim::new(prefs);
+    s.fingerprint = Some(fp("a"));
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert!(s.opened.is_empty(), "启动时已经插着的线不算插线");
+}
+
+#[test]
+fn rapid_replugging_triggers_at_most_once() {
+    let mut s = auto();
+    for _ in 0..5 {
+        s.plug();
+        s.run(100);
+        s.unplug();
+        s.run(50);
+    }
+    s.plug();
+    s.wire(0);
+    s.run(10_000);
+    assert_eq!(s.opened.len(), 1);
+}
+
+// ---- 设置、草稿与资源 ----
+
+#[test]
+fn failed_saves_keep_the_confirmed_value() {
+    let mut s = one();
+    s.disk_ok.store(false, Ordering::Relaxed);
+    let r = s.cmd(Command::Change { change: SettingChange::LaunchAtLogin(true) });
+    assert_eq!(r, Err(CommandError::SaveFailed));
+    assert!(!s.snap().settings.launch_at_login);
+}
+
+#[test]
+fn stale_edits_report_the_conflict() {
+    let mut s = one();
+    let draft = crate::prefs::DeviceDraft {
+        name: "工作室".into(),
+        route: None,
+        is_default: true,
+        ssh_user: "me".into(),
+        ssh_port: Some(2222),
+        share: "公共".into(),
+        tailnet: None,
+    };
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    let save = |rev| Command::SaveDevice { device: "d1".into(), base_rev: rev, draft: draft.clone() };
+    let Err(CommandError::Conflict { current }) = s.cmd(save(0)) else { panic!("应报告冲突") };
+    assert_eq!(current.route, Some(RoutePolicy::WiredOnly));
+    s.cmd(save(1)).unwrap();
+    assert_eq!(s.e.prefs().devices[0].name, "工作室");
+}
+
+#[test]
+fn reset_keeps_devices() {
+    let mut s = one();
+    s.cmd(Command::Change { change: SettingChange::IconAnimation(false) }).unwrap();
+    s.cmd(Command::ResetSettings).unwrap();
+    assert!(s.snap().settings.icon_animation);
+    assert_eq!(s.snap().devices.len(), 1);
+    assert_eq!(s.saved.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn removing_a_device_cleans_everything_about_it() {
+    let mut s = auto();
+    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.run(3_000);
+    s.cmd(Command::Remove { device: "d1".into() }).unwrap();
+    assert!(s.e.sessions.is_empty() && s.e.current.is_empty() && s.e.trusted.is_empty() && s.e.history.is_empty());
+    assert!(s.snap().diagnosis.is_none());
+    s.run(1_000);
+    assert!(s.e.health.is_empty());
+}
+
+#[test]
+fn idle_makes_almost_no_requests() {
+    let mut s = one();
+    s.probes = 0;
+    s.run(30 * 60_000);
+    assert!(s.probes <= 9, "30 分钟内探测了 {} 次", s.probes);
+}
+
+#[test]
+fn sampling_runs_only_while_someone_watches() {
+    let mut s = one();
+    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.run(10_000);
+    let points = s.snap().diagnosis.unwrap().points;
+    assert!(points.len() >= 8, "{}", points.len());
+    s.cmd(Command::Watch { device: None, service: Service::Screen, nearby: false }).unwrap();
+    s.probes = 0;
+    s.run(60_000);
+    assert_eq!(s.probes, 0);
+}
+
+#[test]
+fn chart_breaks_when_the_network_changes() {
+    let mut s = one();
+    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.run(4_000);
+    s.ifaces(vec![iface(WIFI, "en0", Link::Wifi, "192.168.1.11")]);
+    s.run(4_000);
+    let segments: BTreeSet<u64> = s.snap().diagnosis.unwrap().points.iter().map(|p| p.segment).collect();
+    assert_eq!(segments.len(), 2);
+}
+
+#[test]
+fn copy_only_terminal_never_opens_an_app() {
+    let mut s = one();
+    s.cmd(Command::Change { change: SettingChange::Terminal(Terminal::Copy) }).unwrap();
+    s.cmd(Command::Connect { device: "d1".into(), service: Service::Ssh, via: Via::Best }).unwrap();
+    s.run(500);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.copied, ["ssh 192.168.1.20"]);
+}
+
+#[test]
+fn failed_launch_can_be_retried() {
+    let mut s = one();
+    s.open_ok = false;
+    s.screen("d1", Via::Best);
+    s.run(500);
+    let n = s.notices.last().unwrap();
+    assert_eq!((n.title.as_str(), n.button.as_str()), ("屏幕共享没有打开", "再试一次"));
+    s.open_ok = true;
+    s.cmd(n.command.clone()).unwrap();
+    s.run(500);
+    assert_eq!(s.opened.len(), 2);
+}
+
+#[test]
+fn exported_report_reveals_nothing_personal() {
+    let mut s = auto();
+    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.run(3_000);
+    let text = crate::report::build(&s.snap(), "macOS 27.0 arm64", false);
+    for secret in ["我的 Mac mini", "mac0", "192.168.1.20", "SHA256", "macbook"] {
+        assert!(!text.contains(secret), "{secret}\n{text}");
+    }
+    assert!(text.contains("* Wi"));
+    let full = crate::report::build(&s.snap(), "macOS 27.0 arm64", true);
+    assert!(full.contains("我的 Mac mini") && full.contains("192.168.1.20") && !full.contains("SHA256"));
+}

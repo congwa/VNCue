@@ -1,0 +1,127 @@
+// 由 crates/vncue-core/src/contract.rs 生成，请勿手动修改。
+
+export type Service = "screen" | "ssh" | "files";
+
+export type Link = "usb" | "thunderbolt" | "ethernet" | "wifi" | "other" | "tailscale";
+
+export type RoutePolicy = { "kind": "auto" } | { "kind": "wiredOnly" } | { "kind": "only", "link": Link };
+
+export type ProbeError = "refused" | "timeout" | "unreachable" | "noAddress" | "denied" | "wrongService" | "routeMismatch";
+
+export type InvalidInput = "name" | "host" | "user" | "port" | "share" | "fingerprint" | "shortcut";
+
+export type DeviceIcon = "mini" | "imac" | "studio" | "laptop";
+
+export type Tailnet = { "kind": "node", id: string, name: string, } | { "kind": "address", address: string, };
+
+export type Device = { id: string, 
+/**
+ * 编辑冲突检查用，每次修改加一。
+ */
+rev: number, name: string, icon: DeviceIcon, 
+/**
+ * 用户确认过的主机名或地址。
+ */
+hosts: Array<string>, 
+/**
+ * 广播中的电脑名称，仅用于发现同名冲突。
+ */
+instance: string | null, 
+/**
+ * `None` 表示跟随默认线路。
+ */
+route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: number | null, sshFingerprint: string | null, share: string | null, tailnet: Tailnet | null, };
+
+export type DeviceDraft = { name: string, route: RoutePolicy | null, isDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, };
+
+export type Appearance = "auto" | "light" | "dark";
+
+export type Language = "auto" | "zh" | "en";
+
+export type Terminal = "terminal" | "copy";
+
+export type Settings = { launchAtLogin: boolean, shortcut: string | null, appearance: Appearance, defaultRoute: RoutePolicy, wiredWaitSecs: number, terminal: Terminal, iconAnimation: boolean, menuBarLatency: boolean, notifyChanges: boolean, language: Language, };
+
+export type SettingChange = { "key": "launchAtLogin", "value": boolean } | { "key": "shortcut", "value": string | null } | { "key": "appearance", "value": Appearance } | { "key": "defaultRoute", "value": RoutePolicy } | { "key": "wiredWaitSecs", "value": number } | { "key": "terminal", "value": Terminal } | { "key": "iconAnimation", "value": boolean } | { "key": "menuBarLatency", "value": boolean } | { "key": "notifyChanges", "value": boolean } | { "key": "language", "value": Language };
+
+export type Via = { "kind": "best" } | { "kind": "wired" } | { "kind": "once", "link": Link } | { "kind": "whenWired" };
+
+export type Page = "home" | "find" | "all" | "device" | "diagnose" | "settings" | "about";
+
+export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevices", hosts: Array<string>, default: string | null, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "installCli" } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
+
+export type CommandError = { "type": "unknownDevice" } | { "type": "invalid", field: InvalidInput, } | { "type": "conflict", current: Device, } | { "type": "alreadyAdded" } | { "type": "noAddress" } | { "type": "saveFailed" } | { "type": "shortcutTaken" } | { "type": "notAllowed" } | { "type": "failed", message: string, };
+
+export type Reason = "direct" | "wired" | "wifiNoWire" | "wifiWireDown" | "tailscale" | "otherNetwork" | "chosen" | "identifying" | "needsWire" | "chosenDown" | "serviceSilent" | "noPath";
+
+export type Lang = "zh" | "en";
+
+export type Glyph = "wired" | "wireless" | "identifying" | "opening" | "dropped" | "offline" | "attention";
+
+export type Access = "unknown" | "granted" | "denied";
+
+export type FailReason = "appFailed" | "serviceOff" | "silent" | "wireTimeout" | "noRoute" | "needsWire" | "chosenDown" | "manualOnly" | "identityUnknown" | "identityChanged" | "canceled";
+
+export type Primary = { "kind": "open" } | { "kind": "opening" } | { "kind": "openWhenReady", armed: boolean, } | { "kind": "return" } | { "kind": "switchToWired", link: Link, } | { "kind": "continueOn", link: Link, } | { "kind": "openWhenWired", armed: boolean, } | { "kind": "search" } | { "kind": "retry" } | { "kind": "pickIdentity" };
+
+export type Secondary = { "kind": "useNow", link: Link, } | { "kind": "useOnce", link: Link, } | { "kind": "showReason" } | { "kind": "copyAddress" };
+
+export type SessionView = { "kind": "none" } | { "kind": "handedOff", link: Link, } | { "kind": "observed", link: Link, };
+
+export type RouteState = "up" | "checking" | "down" | "absent";
+
+export type RouteView = { link: Link, state: RouteState, latencyMs: number | null, iface: string | null, address: string | null, port: number | null, error: ProbeError | null, measuredAt: number | null, chosen: boolean, inUse: boolean, };
+
+export type IdentityCandidate = { host: string, name: string, link: Link | null, known: boolean, };
+
+export type DeviceView = { config: Device, isDefault: boolean, 
+/**
+ * 实际生效的线路设置（设备自己的，或默认线路）。
+ */
+policy: RoutePolicy, glyph: Glyph, link: Link | null, latencyMs: number | null, primary: Primary, 
+/**
+ * 主按钮要执行的操作，菜单和窗口共用。正在打开时为空。
+ */
+action: Command | null, secondary: Secondary | null, alternative: Command | null, session: SessionView, failure: FailReason | null, identity: Array<IdentityCandidate>, 
+/**
+ * 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
+ */
+autoOpenNeedsTrust: boolean, 
+/**
+ * 屏幕共享的三条线路，供菜单和设备页使用。
+ */
+routes: Array<RouteView>, reason: Reason, };
+
+export type NearbyView = { host: string, name: string, icon: DeviceIcon, link: Link | null, latencyMs: number | null, services: Array<Service>, };
+
+export type Point = { at: number, link: Link, 
+/**
+ * 接口或网络变化后换段，曲线不跨段相连。
+ */
+segment: number, ms: number | null, };
+
+export type ServiceCheck = { service: Service, 
+/**
+ * `None` 表示还在检测。
+ */
+ok: boolean | null, error: ProbeError | null, };
+
+export type Diagnosis = { device: string, service: Service, routes: Array<RouteView>, reason: Reason, measuredAt: number | null, points: Array<Point>, checks: Array<ServiceCheck>, problem: FailReason | null, };
+
+export type UpdateState = { "kind": "manualOnly" } | { "kind": "idle" } | { "kind": "checking" } | { "kind": "upToDate" } | { "kind": "available", version: string, } | { "kind": "downloading", version: string, percent: number | null, } | { "kind": "ready", version: string, } | { "kind": "rejected" } | { "kind": "failed" };
+
+export type LoginState = "off" | "on" | "needsApproval" | "unavailable";
+
+export type Facts = { version: string, lang: Lang, update: UpdateState, login: LoginState, shortcutTaken: boolean, cliPath: string | null, windowFailed: boolean, };
+
+export type TailnetNode = { id: string, name: string, address: string, online: boolean, };
+
+export type TailnetState = { "kind": "notInstalled" } | { "kind": "signedOut" } | { "kind": "stopped" } | { "kind": "running", "nodes": Array<TailnetNode> };
+
+export type FingerprintView = { "kind": "scanning", device: string, } | { "kind": "found", device: string, fingerprint: string, matchesSaved: boolean | null, } | { "kind": "failed", device: string, };
+
+export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, };
+
+export type Push = { window: number, seq: number, body: PushBody, };
+
+export type PushBody = { "type": "snapshot", snapshot: Snapshot, } | { "type": "navigate", page: Page, device: string | null, } | { "type": "askClose", quit: boolean, };

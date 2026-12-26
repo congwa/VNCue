@@ -1,0 +1,94 @@
+//! 观察屏幕共享应用已建立的连接。只读当前用户自己进程的端点，不读内容。
+
+use crate::{net, open};
+use std::mem::size_of;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use vncue_core::engine::Seen;
+use vncue_core::model::Service;
+
+const PROC_PIDFDSOCKETINFO: i32 = 3;
+const PROX_FDTYPE_SOCKET: u32 = 2;
+const SOCKINFO_TCP: i32 = 2;
+const TCP_ESTABLISHED: i32 = 4;
+const INI_IPV4: u8 = 0x1;
+
+/// `<sys/proc_info.h>` 中 `struct socket_fdinfo` 的大小与所需字段的偏移。
+/// 系统返回的长度不等于 `SIZE` 时一律放弃读取。
+mod layout {
+    pub const SIZE: usize = 792;
+    pub const KIND: usize = 256;
+    pub const REMOTE_PORT: usize = 264;
+    pub const VERSION: usize = 288;
+    pub const REMOTE_ADDR: usize = 296;
+    pub const LOCAL_ADDR: usize = 312;
+    pub const TCP_STATE: usize = 344;
+}
+
+/// 当前屏幕共享应用是否在运行，以及它正在连接的地址。
+pub fn observe() -> (Vec<Seen>, bool) {
+    let pids = open::running_pids(Service::Screen);
+    let seen = pids.iter().flat_map(|pid| connections(*pid)).collect();
+    (seen, !pids.is_empty())
+}
+
+fn connections(pid: i32) -> Vec<Seen> {
+    let unit = size_of::<libc::proc_fdinfo>() as i32;
+    let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return vec![];
+    }
+    // 两次调用之间可能新增描述符，留些余量。
+    let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity((bytes / unit) as usize + 32);
+    let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), fds.capacity() as i32 * unit) };
+    if bytes <= 0 {
+        return vec![];
+    }
+    unsafe { fds.set_len((bytes / unit) as usize) };
+    fds.iter().filter(|fd| fd.proc_fdtype == PROX_FDTYPE_SOCKET).filter_map(|fd| endpoint(pid, fd.proc_fd)).collect()
+}
+
+fn endpoint(pid: i32, fd: i32) -> Option<Seen> {
+    let mut raw = [0u8; layout::SIZE];
+    let got = unsafe { libc::proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, raw.as_mut_ptr().cast(), raw.len() as i32) };
+    if got != raw.len() as i32 {
+        return None;
+    }
+    let int = |at: usize| i32::from_ne_bytes(raw[at..at + 4].try_into().expect("四个字节"));
+    let addr = |at: usize| -> [u8; 16] { raw[at..at + 16].try_into().expect("十六个字节") };
+    if int(layout::KIND) != SOCKINFO_TCP || int(layout::TCP_STATE) != TCP_ESTABLISHED {
+        return None;
+    }
+    let v4 = raw[layout::VERSION] & INI_IPV4 != 0;
+    let remote = to_ip(addr(layout::REMOTE_ADDR), v4);
+    let ifindex = net::index_of(to_ip(addr(layout::LOCAL_ADDR), v4)).unwrap_or(0);
+    Some(Seen { service: Service::Screen, remote, port: u16::from_be(int(layout::REMOTE_PORT) as u16), ifindex })
+}
+
+fn to_ip(raw: [u8; 16], v4: bool) -> IpAddr {
+    if v4 {
+        return Ipv4Addr::new(raw[12], raw[13], raw[14], raw[15]).into();
+    }
+    let mut raw = raw;
+    if raw[0] == 0xfe && raw[1] & 0xc0 == 0x80 {
+        raw[2] = 0;
+        raw[3] = 0;
+    }
+    Ipv6Addr::from(raw).to_canonical()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn reads_real_endpoints() {
+        for bind in ["127.0.0.1:0", "[::1]:0"] {
+            let listener = TcpListener::bind(bind).unwrap();
+            let server = listener.local_addr().unwrap();
+            let _client = TcpStream::connect(server).unwrap();
+            let seen = connections(std::process::id() as i32);
+            assert!(seen.iter().any(|s| s.remote == server.ip() && s.port == server.port()), "{bind}: {seen:?}");
+        }
+    }
+}

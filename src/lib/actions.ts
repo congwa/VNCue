@@ -1,0 +1,50 @@
+import type { DeviceView, Lang, Primary, Secondary } from "./contract";
+import { linkName, texts } from "./i18n";
+
+export function primaryText(lang: Lang, p: Primary): string {
+  const t = texts(lang);
+  switch (p.kind) {
+    case "open":
+      return t.openScreen;
+    case "opening":
+      return t.opening;
+    case "openWhenReady":
+      return p.armed ? t.waiting : t.openWhenReady;
+    case "openWhenWired":
+      return p.armed ? t.waiting : t.openWhenWired;
+    case "return":
+      return t.returnToScreen;
+    case "switchToWired":
+      return t.switchToWired;
+    case "continueOn":
+      return t.continueOn(linkName(lang, p.link));
+    case "search":
+      return t.searchAgain;
+    case "retry":
+      return t.tryAgain;
+    case "pickIdentity":
+      return t.whichOne;
+  }
+}
+
+/** 卡片上的短按钮。 */
+export function shortText(lang: Lang, d: DeviceView): string {
+  const t = texts(lang);
+  if (d.primary.kind === "open") return t.open;
+  if (d.primary.kind === "return") return t.returnTo;
+  return primaryText(lang, d.primary);
+}
+
+export function secondaryText(lang: Lang, s: Secondary): string {
+  const t = texts(lang);
+  switch (s.kind) {
+    case "useNow":
+      return t.useNow(linkName(lang, s.link));
+    case "useOnce":
+      return t.useOnce(linkName(lang, s.link));
+    case "showReason":
+      return t.showReason;
+    case "copyAddress":
+      return t.copyAddress;
+  }
+}

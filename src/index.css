@@ -1,0 +1,134 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+:root {
+  color-scheme: light dark;
+  --background: #ffffff;
+  --foreground: #1d1d1f;
+  --sidebar: #f2f2f4;
+  --card: #f6f6f8;
+  --popover: #f9f9fb;
+  --primary: #0a69d8;
+  --primary-foreground: #ffffff;
+  --link: #0a5fc4;
+  --secondary: rgb(0 0 0 / 0.06);
+  --secondary-hover: rgb(0 0 0 / 0.1);
+  --muted-foreground: #63636a;
+  --accent: rgb(0 0 0 / 0.075);
+  --destructive: #c4271b;
+  --wired: #1f9d4d;
+  --wired-badge: #17803c;
+  --wired-badge-foreground: #ffffff;
+  --attention: #c25a00;
+  --attention-text: #a34a00;
+  --idle: #c9c9ce;
+  --border: rgb(0 0 0 / 0.09);
+  --edge: rgb(0 0 0 / 0.14);
+  --ring: #0a69d8;
+  --scrim: rgb(0 0 0 / 0.24);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #1f1f21;
+    --foreground: #f5f5f7;
+    --sidebar: #29292c;
+    --card: #2a2a2d;
+    --popover: #2d2d30;
+    --primary: #1f6fdb;
+    --link: #7db4ff;
+    --secondary: rgb(255 255 255 / 0.12);
+    --secondary-hover: rgb(255 255 255 / 0.18);
+    --muted-foreground: #ababb2;
+    --accent: rgb(255 255 255 / 0.12);
+    --destructive: #ff7b70;
+    --wired: #3ccb72;
+    --wired-badge: #3ccb72;
+    --wired-badge-foreground: #0b2014;
+    --attention: #ff9f45;
+    --attention-text: #ffb266;
+    --idle: #56565c;
+    --border: rgb(255 255 255 / 0.1);
+    --edge: rgb(255 255 255 / 0.18);
+    --ring: #7db4ff;
+    --scrim: rgb(0 0 0 / 0.5);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-link: var(--link);
+  --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--secondary);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--destructive);
+  --color-wired: var(--wired);
+  --color-wired-badge: var(--wired-badge);
+  --color-wired-badge-foreground: var(--wired-badge-foreground);
+  --color-attention: var(--attention);
+  --color-attention-text: var(--attention-text);
+  --color-idle: var(--idle);
+  --color-border: var(--border);
+  --color-edge: var(--edge);
+  --color-input: var(--edge);
+  --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* 与菜单栏图标同一套动作：点依次亮起、闪动、流动 */
+  --animate-run: run 1.05s linear infinite;
+  --animate-blink: blink 1s ease-in-out infinite;
+  --animate-blink-twice: blink 0.6s ease-in-out 2;
+  --animate-blink-thrice: blink 0.6s ease-in-out 3;
+  --animate-wave: wave 1.8s ease-in-out infinite;
+  --animate-go: go 1.5s ease-in-out infinite;
+  --animate-flow: flow 1s linear infinite;
+  --animate-draw: draw 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-radar: radar 2.4s ease-out infinite;
+  --animate-knob: knob 2.6s ease-in-out infinite;
+  --animate-light: light 2.6s ease-in-out infinite;
+
+  @keyframes run { 0%, 70%, 100% { opacity: 0.18; } 25% { opacity: 1; } }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.12; } }
+  @keyframes wave { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+  @keyframes go { 0% { opacity: 0; transform: translateX(0); } 15%, 85% { opacity: 1; } 100% { opacity: 0; transform: translateX(228px); } }
+  @keyframes flow { to { stroke-dashoffset: -24; } }
+  @keyframes draw { from { stroke-dashoffset: 240; } }
+  @keyframes radar { from { opacity: 0.7; transform: scale(0.35); } to { opacity: 0; transform: scale(1); } }
+  @keyframes knob { 0%, 30% { transform: translateX(0); } 50%, 100% { transform: translateX(16px); } }
+  @keyframes light { 0%, 30% { opacity: 0; } 50%, 100% { opacity: 1; } }
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body, #root { height: 100%; }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 19px;
+    overflow: hidden;
+    user-select: none;
+    cursor: default;
+    -webkit-font-smoothing: antialiased;
+  }
+  input, [data-selectable] { user-select: text; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+}
