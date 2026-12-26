@@ -1,19 +1,34 @@
+<div align="center">
+
+<img src="docs/media/icon.png" width="112" alt="VNCue 图标：一块笑着的屏幕，左侧接着绿色的线" />
+
 # VNCue
 
-[English](README.en.md)
+**macOS 菜单栏应用，用来打开另一台 Mac 的屏幕、终端和文件。**
 
-在菜单栏点一下，就能连上你的另一台 Mac。
+**简体中文** · [English](README.en.md)
 
-- **按名称连接。** 不用记 IP。换线、换接口、换网络后，地址自动更新。
-- **插线优先。** 插上数据线走直连，拔掉后新的连接改走 Wi-Fi，外出时可用 Tailscale。
-- **用系统自带的应用。** 打开的是苹果屏幕共享、终端和访达。对方的 Mac 上不用安装任何东西。
-- **图标就是状态。** 实线是有线，点线是无线，三个点依次亮起表示正在识别。
+</div>
 
-需要 Apple 芯片的 Mac 和 macOS 14 或更新版本。
+![演示：两台 Mac 原本走 Wi-Fi，插上数据线后改走直连；点菜单栏里的“打开屏幕共享”，笔记本上就出现了另一台 Mac 的画面](docs/media/demo.zh.gif)
+
+## 功能
+
+- 按设备名连接，IP 变了会自动更新。
+- 插了数据线优先走直连，没插走 Wi-Fi，也支持 Tailscale。
+- 在同一个菜单里打开屏幕共享、SSH 终端和共享文件夹。
+- 可以收藏多台 Mac。
+- 连不上时显示原因和处理办法。
+
+实测平均网络延迟：Wi-Fi 46 ms，数据线直连 0.5 ms。同两台 Mac，每条线路各测 8 次 ping，结果取决于你的网络。
+
+另一台 Mac 不用安装 VNCue，只要打开系统的共享开关。VNCue 调用系统自带的屏幕共享、终端和访达，不需要账号，不上传数据，密码由系统应用处理。
 
 ## 安装
 
-1. 从 [Releases](https://github.com/congwa/VNCue/releases) 下载安装镜像，把 VNCue 拖到“应用程序”。如果还没有发布版本，可以[自己构建](CONTRIBUTING.md#构建安装包)。
+需要 Apple 芯片的 Mac 和 macOS 14 或更新版本。
+
+1. 从 [Releases](https://github.com/congwa/VNCue/releases) 下载安装镜像，把 VNCue 拖到“应用程序”。还没有发布版本时，可以[自己构建](CONTRIBUTING.md#构建安装包)。
 2. 在另一台 Mac 上打开“系统设置 › 通用 › 共享 › 屏幕共享”。
 3. 打开 VNCue，点菜单栏图标里的“查找 Mac”。
 
@@ -26,6 +41,8 @@
 ```bash
 vncue screen
 ```
+
+菜单栏图标显示连接状态：实线是有线，点线是无线，三个点依次亮起是正在识别，闪两下是连接断开。
 
 ## 文档
 

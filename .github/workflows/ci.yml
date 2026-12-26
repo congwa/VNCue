@@ -46,6 +46,25 @@ jobs:
       # 契约测试会比对 src/lib/contract.ts，两端不一致时失败。
       - run: cargo test --workspace --locked
 
+  site:
+    name: 官网
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+      - run: pnpm build
+
   package:
     name: 安装包
     needs: [frontend, rust]

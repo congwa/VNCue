@@ -22,6 +22,7 @@ pnpm install --frozen-lockfile
 | `crates/vncue-cli` | 终端命令 `vncue` |
 | `src-tauri` | 应用入口：托盘、窗口、偏好文件、本机套接字、更新 |
 | `src` | React 管理窗口，使用 Tailwind CSS、shadcn/ui 和 Vite |
+| `site` | 官网，以及应用图标和 README 动图的生成脚本，见 [site/README.md](site/README.md) |
 
 改行为时先改 `vncue-core`。菜单、窗口和命令行都读取它算出的同一份结果，界面里不要再判断一次能不能连接。
 
