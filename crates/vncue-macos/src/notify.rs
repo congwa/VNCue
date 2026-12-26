@@ -10,8 +10,8 @@ use objc2_user_notifications::{
     UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationPresentationOptions, UNNotificationRequest,
     UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 type Handler = Box<dyn Fn(String) + Send + Sync>;
 
@@ -60,6 +60,8 @@ pub struct Notifier {
     center: Retained<UNUserNotificationCenter>,
     _delegate: Retained<Delegate>,
     buttons: Mutex<BTreeSet<String>>,
+    /// 每个标识最近一次发送的序号。撤回或被新的替换后，还在等授权的那条不再发出。
+    latest: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 // 通知中心可以在任意线程使用，委托只读取不可变的回调。
@@ -74,7 +76,9 @@ impl Notifier {
         let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
         let center = UNUserNotificationCenter::currentNotificationCenter();
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        Some(Self { center, _delegate: delegate, buttons: Mutex::default() })
+        // 上次运行留下的通知已经没有对应的状态。
+        center.removeAllDeliveredNotifications();
+        Some(Self { center, _delegate: delegate, buttons: Mutex::default(), latest: Arc::default() })
     }
 
     /// 首次发送时系统会询问授权；被拒后系统不再询问，这里也不重复打扰。
@@ -87,16 +91,30 @@ impl Notifier {
         unsafe { content.setUserInfo(info.cast_unchecked()) };
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(id), &content, None);
         let center = self.center.clone();
+        let serial = {
+            let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+            let serial = latest.get(id).copied().unwrap_or(0) + 1;
+            latest.insert(id.to_owned(), serial);
+            serial
+        };
+        let (latest, id) = (self.latest.clone(), id.to_owned());
         let block = RcBlock::new(move |granted: Bool, _: *mut NSError| {
-            if granted.as_bool() {
+            // 持锁发出，撤回只会发生在它之前或之后。
+            let latest = latest.lock().unwrap_or_else(|e| e.into_inner());
+            if granted.as_bool() && latest.get(&id) == Some(&serial) {
                 center.addNotificationRequest_withCompletionHandler(&request, None);
             }
         });
         self.center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &block);
     }
 
+    /// 撤回一条通知，包括还没显示出来的。
     pub fn clear(&self, id: &str) {
+        if let Some(serial) = self.latest.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
+            *serial += 1;
+        }
         let ids = NSArray::from_retained_slice(&[NSString::from_str(id)]);
+        self.center.removePendingNotificationRequestsWithIdentifiers(&ids);
         self.center.removeDeliveredNotificationsWithIdentifiers(&ids);
     }
 

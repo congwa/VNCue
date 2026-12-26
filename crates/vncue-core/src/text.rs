@@ -1,4 +1,4 @@
-//! 菜单、通知和命令行的中英文文案。窗口文案在前端，键名各自独立。
+//! 菜单、通知和命令行的中英文文案。窗口也会用到的部分由 `contract.rs` 生成给前端。
 
 use crate::model::{Link, Service};
 use crate::select::Reason;
@@ -39,6 +39,7 @@ texts! {
     SearchAgain: "重新查找", "Search Again";
     TryAgain: "再试一次", "Try Again";
     WhichOne: "选是哪一台…", "Choose Which Mac…";
+    VerifyFingerprint: "核对指纹…", "Verify Fingerprint…";
     ShowReason: "查看原因…", "Show Reason…";
     CopyAddress: "复制地址", "Copy Address";
     SshTerminal: "SSH 终端", "SSH Terminal";
@@ -139,6 +140,14 @@ impl Lang {
         match self {
             Lang::Zh => format!("{name} 已接好"),
             Lang::En => format!("{name} is connected"),
+        }
+    }
+
+    /// 本来要自动打开，但没能核对指纹，改由用户决定。
+    pub fn ready_unverified(self, name: &str) -> String {
+        match self {
+            Lang::Zh => format!("{name} 已接好，但没能核对指纹"),
+            Lang::En => format!("{name} is connected, but its fingerprint couldn’t be verified"),
         }
     }
 

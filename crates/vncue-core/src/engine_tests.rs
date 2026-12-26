@@ -6,6 +6,9 @@ use crate::prefs::SettingChange;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "engine_scenes.rs"]
+mod scenes;
+
 const USB: u32 = 4;
 const WIFI: u32 = 1;
 const TAIL: u32 = 9;
@@ -24,6 +27,11 @@ struct Sim {
     activated: usize,
     probes: usize,
     scans: usize,
+    browses: usize,
+    tail_reads: usize,
+    withdrawn: Vec<String>,
+    /// 读取 Tailscale 状态的结果，为空表示没有回应。
+    tailnet: Option<TailnetState>,
     open_ok: bool,
     fingerprint: Option<String>,
     disk_ok: Arc<AtomicBool>,
@@ -76,6 +84,10 @@ impl Sim {
             activated: 0,
             probes: 0,
             scans: 0,
+            browses: 0,
+            tail_reads: 0,
+            withdrawn: vec![],
+            tailnet: None,
             open_ok: true,
             fingerprint: None,
             disk_ok,
@@ -126,10 +138,18 @@ impl Sim {
                     self.opened.push(url);
                     self.pending.push_back((self.now + 50, Event::Opened { request, ok: self.open_ok }));
                 }
-                Effect::ScanFingerprint { device, addr, .. } => {
+                Effect::ScanFingerprint { device, spot, .. } => {
                     self.scans += 1;
-                    self.pending.push_back((self.now + 80, Event::Fingerprint { device, addr, fingerprint: self.fingerprint.clone() }));
+                    self.pending.push_back((self.now + 80, Event::Fingerprint { device, spot, fingerprint: self.fingerprint.clone() }));
                 }
+                Effect::RefreshTailnet => {
+                    self.tail_reads += 1;
+                    if let Some(state) = self.tailnet.clone() {
+                        self.pending.push_back((self.now + 100, Event::Tailnet { state }));
+                    }
+                }
+                Effect::Browse => self.browses += 1,
+                Effect::Withdraw(id) => self.withdrawn.push(id),
                 Effect::Notify(n) => self.notices.push(n),
                 Effect::Finished { request, result } => self.finished.push((request, result)),
                 Effect::Copy(text) => self.copied.push(text),
@@ -408,7 +428,7 @@ fn state_wired_only_can_wait_for_the_cable() {
 #[test]
 fn state_offline_offers_search_and_reason() {
     let mut s = Sim::with_devices(&["我的 Mac mini"]);
-    s.run(2_000);
+    s.run(DISCOVER);
     assert_eq!(s.labels()[..2], ["重新查找", "查看原因…"]);
     assert_eq!(s.snap().icon, Glyph::Offline);
     s.click("查看原因…");
@@ -439,6 +459,8 @@ fn state_same_name_on_another_host_pauses_everything() {
     s.reachable("192.168.1.66", 5);
     s.found("other.local", "Mac mini (2)", WIFI, "192.168.1.66");
     s.run(1_000);
+    assert_eq!(s.snap().icon, Glyph::Identifying, "自己的设备可能只是晚一点出现");
+    s.run(DISCOVER);
     assert_eq!(s.labels()[0], "选是哪一台…");
     s.screen("d1", Via::Best);
     s.run(5_000);
@@ -510,7 +532,7 @@ fn many(n: usize) -> Sim {
     for i in 0..n {
         s.on_wifi(i);
     }
-    s.run(2_000);
+    s.run(DISCOVER);
     s
 }
 
@@ -985,4 +1007,538 @@ fn exported_report_reveals_nothing_personal() {
     assert!(text.contains("* Wi"));
     let full = crate::report::build(&s.snap(), "macOS 27.0 arm64", true);
     assert!(full.contains("我的 Mac mini") && full.contains("192.168.1.20") && !full.contains("SHA256"));
+}
+
+// ---- 请求必须有结果 ----
+
+/// 点击后、复核结果返回前换了地址或刚唤醒，请求继续完成。
+#[test]
+fn a_network_change_while_verifying_does_not_strand_the_request() {
+    for woke in [false, true] {
+        let mut s = one();
+        s.screen("d1", Via::Best);
+        assert_eq!(s.snap().icon, Glyph::Opening);
+        if woke {
+            s.send(Event::Woke);
+        } else {
+            let mut w = wifi();
+            w.addrs.insert(ip("192.168.1.11"));
+            s.ifaces(vec![w]);
+        }
+        s.run(3_000);
+        assert_eq!(s.opened, ["vnc://192.168.1.20"], "唤醒：{woke}");
+        assert_eq!(s.finished, [(1, Ok(Link::Wifi))]);
+    }
+}
+
+#[test]
+fn a_network_that_keeps_changing_still_ends_in_time() {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    for i in 0..200u8 {
+        s.ifaces(vec![iface(WIFI, "en0", Link::Wifi, &format!("192.168.1.{}", 100 + i % 2))]);
+        s.run(100);
+    }
+    assert_eq!(s.finished.len(), 1);
+    assert!(s.finished[0].1.is_err() && s.opened.is_empty());
+    s.run(2_000);
+    s.screen("d1", Via::Best);
+    s.run(500);
+    assert_eq!(s.opened.len(), 1, "失败后可以再试");
+}
+
+#[test]
+fn a_lost_probe_result_fails_instead_of_hanging() {
+    let mut s = one();
+    s.e.command(Source::Cli, Command::ConnectDefault, s.now).unwrap();
+    s.e.take_effects(); // 丢掉复核请求，结果永远不会回来
+    s.run(VERIFY_LIMIT);
+    assert_eq!(s.finished, [(1, Err(FailReason::Silent))]);
+}
+
+#[test]
+fn cancelling_and_removing_finish_the_request() {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    s.cmd(Command::Cancel { device: "d1".into(), service: Service::Screen }).unwrap();
+    s.run(1_000);
+    assert_eq!((s.finished.clone(), s.opened.len()), (vec![(1, Err(FailReason::Canceled))], 0));
+
+    for via in [Via::Best, Via::WhenWired] {
+        let mut s = one();
+        s.screen("d1", via);
+        s.cmd(Command::Remove { device: "d1".into() }).unwrap();
+        assert_eq!(s.finished, [(1, Err(FailReason::Canceled))], "{via:?}");
+    }
+}
+
+/// 打乱事件顺序，每个请求都在时限内恰好结束一次。
+#[test]
+fn every_request_finishes_exactly_once_whatever_happens() {
+    // 等有线、复核、启动三段时限之和，再留一点余量。
+    const LIMIT: Millis = 8_000 + VERIFY_LIMIT + LAUNCH_LIMIT + 1_000;
+    for seed in 0..300u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut roll = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut s = Sim::with_devices(&["Mac A", "Mac B"]);
+        s.fingerprint = Some(fp("a"));
+        // 请求编号 -> 开始时间。等插线的请求没有时限，单独记录。
+        let mut open: BTreeMap<u64, (Millis, bool)> = BTreeMap::new();
+        for _ in 0..60 {
+            let i = roll(2) as usize;
+            let device = format!("d{}", i + 1);
+            match roll(16) {
+                0 => s.plug(),
+                1 => s.unplug(),
+                2 => s.wire(i),
+                3 => s.on_wifi(i),
+                4 => s.lost(["Mac A", "Mac B"][i], [WIFI, USB][roll(2) as usize]),
+                5 => s.send(Event::Woke),
+                6 => {
+                    let mut u = usb();
+                    u.addrs.insert(ip(&format!("10.9.0.{}", 1 + roll(3))));
+                    s.ifaces(vec![wifi(), u]);
+                }
+                7 => s.unreachable(&format!("{}.{}", ["192.168.1", "169.254.2"][roll(2) as usize], [20 + i, 1 + i][roll(2) as usize])),
+                8 => s.cmd(Command::Refresh).map(|_| ()).unwrap(),
+                9 => s.cmd(Command::Cancel { device, service: Service::Screen }).map(|_| ()).unwrap(),
+                10 => s.send(Event::Sessions { seen: vec![], app_running: roll(2) == 0 }),
+                11 => s.open_ok = roll(3) > 0,
+                12 => s.ifaces(vec![]),
+                _ => {
+                    let via = [Via::Best, Via::Wired, Via::Once(Link::Wifi), Via::WhenWired][roll(4) as usize];
+                    let service = Service::ALL[roll(3) as usize];
+                    let Ok(Ack::Started(id)) = s.cmd(Command::Connect { device, service, via }) else { panic!("应接受请求") };
+                    open.entry(id).or_insert((s.now, via == Via::WhenWired));
+                }
+            }
+            s.run(roll(2_500));
+            for (id, (at, forever)) in &open {
+                let times = s.finished.iter().filter(|(f, _)| f == id).count();
+                assert!(times == 1 || times == 0 && (*forever || s.now < at + LIMIT), "种子 {seed}，请求 {id} 结束了 {times} 次");
+            }
+        }
+        s.run(LIMIT);
+        for d in ["d1", "d2"] {
+            s.cmd(Command::Remove { device: d.into() }).unwrap();
+        }
+        for id in open.keys() {
+            assert_eq!(s.finished.iter().filter(|(f, _)| f == id).count(), 1, "种子 {seed}，请求 {id}");
+        }
+    }
+}
+
+// ---- 首轮发现 ----
+
+#[test]
+fn a_cold_start_waits_for_discovery_before_answering() {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    assert!(s.e.settling(s.now), "还没查完，不能报离线");
+    assert_eq!(s.snap().icon, Glyph::Identifying);
+    s.cmd_from(Source::Cli, Command::ConnectDefault).unwrap();
+    s.run(DISCOVER - 200);
+    assert!(s.finished.is_empty());
+    s.on_wifi(0);
+    s.run(1_000);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+}
+
+#[test]
+fn a_cold_start_still_reports_a_missing_device_in_time() {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.run(DISCOVER);
+    assert!(!s.e.settling(s.now));
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.cmd_from(Source::Cli, Command::ConnectDefault).unwrap();
+    s.run(DISCOVER + 2_000);
+    assert_eq!(s.finished, [(1, Err(FailReason::NoRoute))]);
+    assert_eq!(s.snap().icon, Glyph::Offline);
+}
+
+#[test]
+fn without_a_network_the_answer_is_immediate() {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.ifaces(vec![]);
+    assert!(!s.e.settling(s.now));
+    s.cmd_from(Source::Cli, Command::ConnectDefault).unwrap();
+    assert_eq!(s.finished, [(1, Err(FailReason::NoRoute))]);
+}
+
+#[test]
+fn search_again_really_searches() {
+    let mut s = Sim::with_devices(&["我的 Mac mini"]);
+    s.run(10_000);
+    assert_eq!((s.browses, s.snap().icon), (1, Glyph::Offline));
+    for _ in 0..5 {
+        s.cmd(Command::Refresh).unwrap();
+        s.run(100);
+    }
+    assert_eq!(s.browses, 2, "连续点击只重建一次");
+    assert_eq!(s.snap().icon, Glyph::Identifying);
+    s.on_wifi(0);
+    s.run(1_000);
+    assert_eq!(s.labels()[0], "打开屏幕共享");
+}
+
+// ---- Tailscale 状态 ----
+
+fn nodes(online: bool) -> TailnetState {
+    TailnetState::Running(vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online }])
+}
+
+/// 在外面，只有 Tailscale 可用。
+fn away(state: Option<TailnetState>) -> Sim {
+    let mut prefs = Prefs::default();
+    push_device(
+        &mut prefs,
+        Device {
+            name: "Mac mini".into(),
+            hosts: vec!["mac0.local".into()],
+            tailnet: Some(Tailnet::Node { id: "n1".into(), name: "mini".into() }),
+            ..Default::default()
+        },
+    );
+    let mut s = Sim::new(prefs);
+    s.tailnet = state;
+    s.reachable("100.64.0.9", 60);
+    s.ifaces(vec![wifi(), iface(TAIL, "utun4", Link::Tailscale, "100.64.0.1")]);
+    s
+}
+
+#[test]
+fn the_tailnet_is_known_without_opening_the_menu() {
+    let mut s = away(Some(nodes(true)));
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(6_000);
+    assert_eq!(s.opened, ["vnc://100.64.0.9"]);
+    let reads = s.tail_reads;
+    s.run(60 * 60_000);
+    assert_eq!(s.tail_reads, reads, "空闲时不反复读取");
+    s.send(Event::Woke);
+    s.run(1_000);
+    assert_eq!(s.tail_reads, reads + 1);
+}
+
+#[test]
+fn a_stale_tailnet_state_is_read_again_before_connecting() {
+    let mut s = away(Some(nodes(false)));
+    s.run(6_000);
+    assert_eq!(s.dev("d1").link, None);
+    s.run(10 * 60_000);
+    s.tailnet = Some(nodes(true));
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(1_000);
+    assert_eq!(s.opened, ["vnc://100.64.0.9"]);
+}
+
+#[test]
+fn a_silent_tailnet_ends_in_time_and_is_left_alone_when_unused() {
+    let mut s = away(None);
+    s.cmd_from(Source::Cli, Command::ConnectDefault).unwrap();
+    s.run(8_000);
+    assert_eq!(s.finished, [(1, Err(FailReason::NoRoute))]);
+    let mut s = one();
+    s.send(Event::MenuOpen { open: true });
+    s.send(Event::Woke);
+    s.run(5_000);
+    assert_eq!(s.tail_reads, 0);
+}
+
+// ---- 指纹 ----
+
+#[test]
+fn swapping_the_machine_always_means_checking_again() {
+    for lost_first in [true, false] {
+        let mut s = auto();
+        s.plug();
+        s.wire(0);
+        s.run(3_000);
+        assert_eq!(s.opened.len(), 1);
+        s.send(Event::Sessions { seen: vec![], app_running: false });
+        s.run(HANDOFF_LIMIT);
+        if lost_first {
+            s.lost("我的 Mac mini", USB);
+            s.unplug();
+        } else {
+            s.unplug();
+            s.lost("我的 Mac mini", USB);
+        }
+        s.run(5_000);
+        s.opened.clear();
+        s.fingerprint = Some(fp("b"));
+        s.plug();
+        s.wire(0);
+        s.run(5_000);
+        assert!(s.opened.is_empty(), "记录先消失：{lost_first}");
+        assert_eq!(s.dev("d1").failure, Some(FailReason::IdentityChanged));
+    }
+}
+
+#[test]
+fn auto_open_uses_exactly_the_checked_address() {
+    let mut s = auto();
+    let bridge = iface(7, "bridge0", Link::Thunderbolt, "169.254.9.1");
+    s.reachable("169.254.9.2", 0);
+    s.ifaces(vec![wifi(), bridge.clone()]);
+    s.found("mac0.local", "我的 Mac mini", 7, "169.254.9.2");
+    s.lost("我的 Mac mini", 7);
+    s.run(PLUG_VALID);
+    s.found("mac0.local", "我的 Mac mini", 7, "169.254.9.2");
+    s.run(2_000);
+    assert!(s.opened.is_empty());
+    s.ifaces(vec![wifi(), bridge, usb()]);
+    s.wire(0);
+    s.run(3_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"], "只核对过 USB，就只能用 USB");
+}
+
+#[test]
+fn auto_open_never_falls_back_to_another_link() {
+    let mut s = auto();
+    s.plug();
+    s.wire(0);
+    // 正在核对指纹时，有线突然不通。
+    while s.e.scanning.is_empty() {
+        s.run(1);
+    }
+    s.unreachable("169.254.2.1");
+    s.run(VERIFY_LIMIT);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.finished.last().unwrap().1, Err(FailReason::Silent));
+}
+
+#[test]
+fn auto_open_survives_an_address_change_while_opening() {
+    let mut s = auto();
+    s.plug();
+    s.wire(0);
+    for _ in 0..5_000 {
+        if matches!(s.e.sessions.get(&("d1".to_string(), Service::Screen)), Some(Session::Verifying { .. })) {
+            break;
+        }
+        s.run(1);
+    }
+    assert_eq!(s.snap().icon, Glyph::Opening);
+    let scans = s.scans;
+    let mut u = usb();
+    u.addrs.insert(ip("10.9.0.2"));
+    s.ifaces(vec![wifi(), u]);
+    s.run(5_000);
+    assert_eq!(s.scans, scans + 1, "换了地址要重新核对");
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+}
+
+#[test]
+fn a_changed_fingerprint_is_cleared_only_by_verifying_it() {
+    let mut s = auto();
+    s.fingerprint = Some(fp("b"));
+    s.plug();
+    s.wire(0);
+    s.run(5_000);
+    let d = s.dev("d1");
+    assert_eq!((d.primary, d.changed_fingerprint), (Primary::VerifyIdentity, Some(fp("b"))));
+    assert!(d.identity.is_empty() && d.services.is_empty());
+    assert_eq!(s.labels()[0], "核对指纹…");
+    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("我的 Mac mini 要处理", "查看")]);
+    let confirm = Command::ConfirmIdentity { device: "d1".into(), host: "mac0.local".into() };
+    assert_eq!(s.cmd(confirm), Err(CommandError::NotAllowed));
+    s.screen("d1", Via::Best);
+    s.run(1_000);
+    assert!(s.opened.is_empty());
+    // 核对的是读到新指纹的地址。
+    s.cmd(Command::ScanFingerprint { device: "d1".into() }).unwrap();
+    assert!(s.e.scanning.iter().any(|(_, spot)| spot.addr == ip("169.254.2.1")));
+    s.run(200);
+    s.cmd(Command::TrustFingerprint { device: "d1".into(), fingerprint: fp("b") }).unwrap();
+    assert_eq!(s.labels()[0], "打开屏幕共享");
+    s.unplug();
+    s.run(1_000);
+    s.plug();
+    s.run(5_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"], "重新插线不再报错");
+}
+
+#[test]
+fn unreadable_fingerprints_are_retried_a_few_times_then_reported_once() {
+    let mut s = auto();
+    s.fingerprint = None;
+    s.scans = 0;
+    s.plug();
+    s.wire(0);
+    s.run(60_000);
+    assert_eq!(s.scans, usize::from(SCAN_TRIES));
+    assert!(s.opened.is_empty());
+    assert_eq!(s.notices.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["我的 Mac mini 已接好，但没能核对指纹"]);
+
+    let mut s = auto();
+    s.fingerprint = None;
+    s.plug();
+    s.wire(0);
+    s.run(1_500);
+    s.fingerprint = Some(fp("a"));
+    s.run(10_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"], "中途读到仍然自动打开");
+}
+
+// ---- 各服务与会话 ----
+
+#[test]
+fn ssh_stays_available_when_only_screen_sharing_is_off() {
+    let mut s = one();
+    s.net.insert((ip("192.168.1.20"), 5900), Outcome::Err(ProbeError::Refused));
+    s.cmd(Command::Refresh).unwrap();
+    s.run(1_000);
+    let d = s.dev("d1");
+    assert_eq!((d.link, d.failure), (None, Some(FailReason::ServiceOff)));
+    assert!(d.services.contains(&Service::Ssh) && d.services.contains(&Service::Files));
+    assert!(find(&s.menu(), "SSH 终端").unwrap().enabled());
+    s.click("SSH 终端");
+    s.run(500);
+    assert_eq!(s.opened, ["ssh://192.168.1.20"]);
+}
+
+#[test]
+fn an_expired_record_does_not_end_the_session() {
+    let mut s = one();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.observe("192.168.1.20", WIFI);
+    s.lost("我的 Mac mini", WIFI);
+    s.observe("192.168.1.20", WIFI);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+    assert!(s.e.wants_observation());
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.on_wifi(0);
+    s.run(1_000);
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (1, 2));
+    s.send(Event::Sessions { seen: vec![], app_running: true });
+    assert_eq!(s.dev("d1").session, SessionView::None);
+}
+
+#[test]
+fn a_cancelled_login_is_forgotten_after_a_while() {
+    let mut s = auto();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.send(Event::Sessions { seen: vec![], app_running: true });
+    s.run(HANDOFF_LIMIT / 2);
+    assert_eq!(s.labels()[0], "回到屏幕共享", "可能还在输入密码");
+    s.click("回到屏幕共享");
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (1, 1));
+    s.run(HANDOFF_LIMIT);
+    assert_eq!(s.labels()[0], "打开屏幕共享");
+    s.opened.clear();
+    s.plug();
+    s.wire(0);
+    s.run(5_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+}
+
+#[test]
+fn a_slow_login_is_recognised_again() {
+    let mut s = auto();
+    s.click("打开屏幕共享");
+    s.run(HANDOFF_LIMIT + 1_000);
+    s.plug();
+    assert!(s.e.wants_observation(), "插线时先看有没有正在用的会话");
+    s.observe("192.168.1.20", WIFI);
+    s.wire(0);
+    s.run(5_000);
+    assert_eq!(s.opened.len(), 1);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+}
+
+// ---- 空闲与通知 ----
+
+#[test]
+fn services_that_are_off_are_not_polled_forever() {
+    let mut s = one();
+    for port in [22, 445] {
+        s.net.insert((ip("192.168.1.20"), port), Outcome::Err(ProbeError::Refused));
+    }
+    s.cmd(Command::Refresh).unwrap();
+    s.run(5_000);
+    s.probes = 0;
+    s.run(30 * 60_000);
+    assert!(s.probes <= 12, "30 分钟内探测了 {} 次", s.probes);
+    let ok = |s: &Sim| s.e.diagnose("d1", Service::Ssh, s.now).unwrap().checks[1].ok;
+    assert_eq!(ok(&s), Some(false));
+    // 打开菜单、对方重新登记服务时立即复测。
+    s.probes = 0;
+    s.send(Event::MenuOpen { open: true });
+    assert!(s.probes >= 2);
+    s.send(Event::MenuOpen { open: false });
+    s.run(3_000);
+    s.lost("我的 Mac mini", WIFI);
+    s.on_wifi(0);
+    s.run(500);
+    assert_eq!(ok(&s), Some(true));
+}
+
+#[test]
+fn notices_respect_the_chosen_route() {
+    let mut s = one();
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::Only(Link::Wifi)) }).unwrap();
+    s.plug();
+    s.wire(0);
+    s.run(5_000);
+    assert!(s.notices.is_empty());
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.observe("192.168.1.20", WIFI);
+    s.unplug();
+    s.plug();
+    s.run(5_000);
+    assert!(s.notices.is_empty(), "会话中也不建议改用有线");
+}
+
+#[test]
+fn notices_are_withdrawn_when_they_no_longer_apply() {
+    let ready = || {
+        let mut s = one();
+        s.plug();
+        s.wire(0);
+        s.run(5_000);
+        assert_eq!(s.notices.len(), 1);
+        assert!(s.withdrawn.is_empty());
+        s
+    };
+    let mut s = ready();
+    let mut u = usb();
+    u.addrs.insert(ip("10.9.0.2"));
+    s.ifaces(vec![wifi(), u]);
+    s.run(3_000);
+    assert!(s.withdrawn.is_empty(), "只是换了地址，提醒仍然有效");
+    let open = s.notices[0].command.clone();
+    s.unplug();
+    assert_eq!(s.withdrawn, ["ready-d1"]);
+    s.cmd_from(Source::Notification, open.clone()).unwrap();
+    s.run(500);
+    assert_eq!((s.opened.len(), s.shown.as_slice()), (0, &[Page::Device][..]), "过期的按钮只带用户去看现状");
+
+    let mut s = ready();
+    s.cmd_from(Source::Notification, open).unwrap();
+    s.run(500);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    assert_eq!(s.withdrawn, ["ready-d1"]);
+
+    let mut s = ready();
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::Only(Link::Wifi)) }).unwrap();
+    assert_eq!(s.withdrawn, ["ready-d1"]);
+
+    let mut s = one();
+    s.open_ok = false;
+    s.screen("d1", Via::Best);
+    s.run(500);
+    s.open_ok = true;
+    s.screen("d1", Via::Best);
+    assert_eq!(s.withdrawn, ["fail-d1"]);
 }

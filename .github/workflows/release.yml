@@ -1,0 +1,72 @@
+name: 发布
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 核对版本号
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+
+  # 测试并打包，与平时的 CI 完全相同。
+  test:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  # 只有创建 Release 的任务可以写仓库；编译会运行第三方依赖的代码，保持只读。
+  release:
+    name: 创建 GitHub Release
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VNCue-adhoc
+          path: files
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
+          (cd files && sha256sum *.dmg > SHA256SUMS && cat SHA256SUMS)
+          flags=()
+          [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}"
+
+  # 通过 npm 可信发布认证，不使用令牌；设置方法见 docs/releasing.md。
+  npm:
+    name: 发布到 npm
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm
+          path: npm
+      - name: 发布
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npm install -g npm@11
+          if [[ "$(npm view "@cong_wa/vncue@$version" version --prefer-online 2>/dev/null)" == "$version" ]]; then
+            echo "$version 已在 npm 上，跳过"
+            exit 0
+          fi
+          tag=latest
+          [[ "$version" == *-* ]] && tag=next
+          npm publish "./npm/cong_wa-vncue-$version.tgz" --access public --provenance --tag "$tag"

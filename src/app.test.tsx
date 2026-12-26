@@ -35,6 +35,30 @@ describe("连接", () => {
     expect(button("重新查找")).toBeTruthy();
   });
 
+  it("只有屏幕共享没打开时，终端仍然可用", async () => {
+    const { user, fake } = await open("failed", (b) => b.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, link: null, services: ["ssh"] })) })));
+    expect((button("共享文件夹") as HTMLButtonElement).disabled).toBe(true);
+    await user.click(button("SSH 终端"));
+    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "ssh" });
+  });
+
+  it("指纹变了要先核对，核对后恢复", async () => {
+    const { user, fake } = await open("changed");
+    const [saved, found] = [...document.querySelectorAll("dd")].map((x) => x.textContent);
+    expect(screen.getByText("SSH 指纹变了")).toBeTruthy();
+    expect(saved).toMatch(/^SHA256:/);
+    expect(found).toMatch(/^SHA256:/);
+    expect(found).not.toBe(saved);
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开屏幕共享" })).toBeNull();
+    await user.click(button("核对指纹…"));
+    const same = await screen.findByRole("button", { name: "一样" });
+    await waitFor(() => expect((same as HTMLButtonElement).disabled).toBe(false));
+    await user.click(same);
+    expect(fake.sent.at(-1)).toEqual({ type: "trustFingerprint", device: "mac-mini", fingerprint: found });
+    expect(await screen.findByRole("button", { name: "打开屏幕共享" })).toBeTruthy();
+  });
+
   it("同名设备由用户确认", async () => {
     const { user, fake } = await open("identity");
     await user.click(screen.getAllByRole("radio")[1]!);
@@ -196,6 +220,13 @@ describe("多台设备", () => {
 });
 
 describe("诊断与导出", () => {
+  it("指纹变了时从诊断页去核对", async () => {
+    const { user } = await open("changed");
+    await user.click(button("诊断"));
+    await user.click(await screen.findByRole("button", { name: "核对指纹…" }));
+    expect(await screen.findByText("SSH 指纹变了")).toBeTruthy();
+  });
+
   it("说明问题并建议改用 SSH", async () => {
     const { user, fake } = await open("failed");
     await user.click(button("诊断"));

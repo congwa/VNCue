@@ -1,5 +1,5 @@
 import type { DeviceView, Lang, Primary, Secondary } from "./contract";
-import { linkName, texts } from "./i18n";
+import { continueOnText, texts, useNowText, useOnceText } from "./i18n";
 
 export function primaryText(lang: Lang, p: Primary): string {
   const t = texts(lang);
@@ -17,13 +17,15 @@ export function primaryText(lang: Lang, p: Primary): string {
     case "switchToWired":
       return t.switchToWired;
     case "continueOn":
-      return t.continueOn(linkName(lang, p.link));
+      return continueOnText(lang, p.link);
     case "search":
       return t.searchAgain;
     case "retry":
       return t.tryAgain;
     case "pickIdentity":
       return t.whichOne;
+    case "verifyIdentity":
+      return t.verifyFingerprint;
   }
 }
 
@@ -39,9 +41,9 @@ export function secondaryText(lang: Lang, s: Secondary): string {
   const t = texts(lang);
   switch (s.kind) {
     case "useNow":
-      return t.useNow(linkName(lang, s.link));
+      return useNowText(lang, s.link);
     case "useOnce":
-      return t.useOnce(linkName(lang, s.link));
+      return useOnceText(lang, s.link);
     case "showReason":
       return t.showReason;
     case "copyAddress":

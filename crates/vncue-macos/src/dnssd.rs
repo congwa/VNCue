@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vncue_core::engine::Event;
@@ -25,6 +26,8 @@ const NO_ERROR: ErrorCode = 0;
 const NO_SUCH_RECORD: ErrorCode = -65554;
 const POLICY_DENIED: ErrorCode = -65570;
 const IPV4_AND_IPV6: u32 = 0x3;
+/// 重新查找后，这么久还没再次出现的记录视为已经消失。
+const SWEEP: Duration = Duration::from_secs(3);
 
 type BrowseReply = extern "C" fn(Ref, Flags, u32, ErrorCode, *const c_char, *const c_char, *const c_char, *mut c_void);
 type ResolveReply = extern "C" fn(Ref, Flags, u32, ErrorCode, *const c_char, *const c_char, u16, u16, *const u8, *mut c_void);
@@ -93,6 +96,8 @@ struct Entry {
     host: String,
     port: u16,
     addrs: BTreeSet<IpAddr>,
+    /// 上一轮查找留下的，这一轮还没见到。
+    stale: bool,
 }
 
 #[derive(Default)]
@@ -113,6 +118,8 @@ struct State {
 struct Shared {
     queue: DispatchRetained<DispatchQueue>,
     state: Mutex<State>,
+    /// 第几轮查找。只有最近一轮负责清理。
+    round: AtomicU64,
     sink: Sink,
 }
 
@@ -125,13 +132,17 @@ pub struct Discovery(Arc<Shared>);
 impl Discovery {
     pub fn new(sink: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let queue = DispatchQueue::new("app.vncue.dnssd", None);
-        Self(Arc::new(Shared { queue, state: Mutex::default(), sink: Arc::new(sink) }))
+        Self(Arc::new(Shared { queue, state: Mutex::default(), round: AtomicU64::new(0), sink: Arc::new(sink) }))
     }
 
-    /// 开始浏览，已有的浏览会重新建立。首次调用会触发系统的本地网络授权。
+    /// 开始浏览。已有的浏览和主机名监听会重新建立。首次调用会触发系统的本地网络授权。
     pub fn browse(&self) {
         let s = self.0.clone();
-        self.0.queue.exec_async(move || s.browse());
+        self.0.queue.exec_async(move || {
+            let hosts: Vec<String> = s.lock().hosts.keys().cloned().collect();
+            s.browse();
+            hosts.into_iter().for_each(|h| s.watch_host(h));
+        });
     }
 
     pub fn watch_host(&self, host: String) {
@@ -188,8 +199,17 @@ impl Shared {
     }
 
     fn browse(self: &Arc<Self>) {
-        let old = std::mem::take(&mut self.lock().browsers);
+        let old = {
+            let mut state = self.lock();
+            // 旧的浏览释放后不会再通知移除，先记下来，稍后清理没有再出现的。
+            state.entries.values_mut().for_each(|e| e.stale = true);
+            std::mem::take(&mut state.browsers)
+        };
         drop(old);
+        let round = self.round.fetch_add(1, Ordering::Relaxed) + 1;
+        let s = self.clone();
+        let at = DispatchTime::try_from(SWEEP).expect("固定时长");
+        let _ = self.queue.after(at, move || s.sweep(round));
         for service in Service::ALL {
             let ty = CString::new(service.bonjour_type()).expect("固定文本");
             let result = self.start(Target::Browse(service), |r, ctx| unsafe {
@@ -200,6 +220,27 @@ impl Shared {
                 Err(code) => self.failed(code),
             }
         }
+    }
+
+    /// 清理上一轮有、这一轮没有再出现的记录和地址。
+    fn sweep(&self, round: u64) {
+        if self.round.load(Ordering::Relaxed) != round {
+            return;
+        }
+        let (gone, missing, hosts) = {
+            let mut state = self.lock();
+            let stale: Vec<RecordKey> = state.entries.iter().filter(|(_, e)| e.stale).map(|(k, _)| k.clone()).collect();
+            let gone: Vec<(RecordKey, Entry)> = stale.into_iter().filter_map(|k| state.entries.remove(&k).map(|e| (k, e))).collect();
+            // 重新出现了，但一直没解析出地址。之后解析到会再次报告。
+            let missing: Vec<RecordKey> = state.entries.iter().filter(|(_, e)| e.addrs.is_empty()).map(|(k, _)| k.clone()).collect();
+            let hosts: Vec<String> = state.hosts.keys().cloned().collect();
+            (gone, missing, hosts)
+        };
+        for key in gone.iter().map(|(k, _)| k).chain(&missing) {
+            (self.sink)(Event::Lost { key: key.clone() });
+        }
+        drop(gone);
+        hosts.iter().for_each(|h| self.report_host(h));
     }
 
     fn failed(self: &Arc<Self>, code: ErrorCode) {

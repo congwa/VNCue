@@ -6,7 +6,7 @@ use crate::window::Windows;
 use crate::{cli_install, shortcut, updater};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tauri::AppHandle;
 use tauri::ipc::Channel;
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -17,7 +17,7 @@ use vncue_core::model::{Link, Millis, Service};
 use vncue_core::prefs::{Language, SettingChange, Settings};
 use vncue_core::text::{Lang, T};
 use vncue_core::view::{Access, Facts, FailReason, Push, PushBody, Snapshot};
-use vncue_macos::{dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
+use vncue_macos::{clock, dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
 
 const OBSERVE: Duration = Duration::from_secs(3);
 /// 刚启动时，命令行最多等这么久让线路测出结论。
@@ -130,8 +130,9 @@ struct Runtime {
     seen_running: bool,
 }
 
+/// 状态机的时间。用单调时钟，改系统时间不影响等待和检测。
 pub fn now() -> Millis {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as Millis)
+    clock::millis()
 }
 
 fn language(settings: &Settings) -> Lang {
@@ -218,7 +219,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
     observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let wake = rt.engine.next_wake().map(|at| Duration::from_millis(at.saturating_sub(now()).max(1)));
-        let watching = rt.engine.has_live_session() || rt.attached.is_some();
+        let watching = rt.engine.wants_observation() || rt.attached.is_some();
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
@@ -423,11 +424,16 @@ impl Runtime {
                     notifier.send(&n.id, &n.title, &n.button, &payload);
                 }
             }
+            Effect::Withdraw(id) => {
+                if let Some(notifier) = &self.notifier {
+                    notifier.clear(&id);
+                }
+            }
             Effect::Finished { request, result } => self.finished(request, result),
-            Effect::ScanFingerprint { device, addr, port } => {
+            Effect::ScanFingerprint { device, spot, port } => {
                 tokio::spawn(async move {
-                    let fingerprint = keyscan::fingerprint(addr, port).await;
-                    handle.event(Event::Fingerprint { device, addr, fingerprint });
+                    let fingerprint = keyscan::fingerprint(spot.addr, port).await;
+                    handle.event(Event::Fingerprint { device, spot, fingerprint });
                 });
             }
             Effect::RefreshTailnet => {
