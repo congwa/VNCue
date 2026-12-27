@@ -2661,3 +2661,157 @@ fn auto_open_reads_the_fingerprint_on_the_advertised_port() {
     s.run(3_000);
     assert_eq!(s.ports, [22]);
 }
+
+// ---- 第五轮审查 ----
+
+/// Wi-Fi 会话还开着，改用有线已交给系统应用，正在等密码。
+fn signing_in_on_wire() -> Sim {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    s.run(500);
+    look(&mut s, "192.168.1.20", WIFI, 3);
+    s.plug();
+    s.observe("192.168.1.20", WIFI);
+    s.wire(0);
+    look(&mut s, "192.168.1.20", WIFI, 3);
+    s.opened.clear();
+    s.screen("d1", Via::Wired);
+    s.run(500);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    s
+}
+
+#[test]
+fn the_old_session_does_not_hide_the_one_being_signed_in() {
+    let handed = SessionView::HandedOff { link: Link::Usb };
+    let mut s = signing_in_on_wire();
+    look(&mut s, "192.168.1.20", WIFI, 5);
+    assert_eq!((s.dev("d1").session, s.labels()[0].as_str()), (handed, "回到屏幕共享"));
+    s.screen("d1", Via::Wired);
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (1, 1), "不再多开一个登录窗口");
+    // 关掉旧的，新的仍在登录。
+    no_sessions(&mut s, true);
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(500);
+    assert_eq!((s.dev("d1").session, s.opened.len(), s.activated), (handed, 1, 2));
+    // 登录成功。
+    s.observe("169.254.2.1", USB);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Usb });
+    assert!(s.e.prior.is_empty());
+}
+
+#[test]
+fn switching_again_while_signing_in_keeps_track_of_the_old_session() {
+    // 又想用回 Wi-Fi：原来的还开着，回到它，不再多开。
+    let mut s = signing_in_on_wire();
+    look(&mut s, "192.168.1.20", WIFI, 1);
+    s.screen("d1", Via::Once(Link::Wifi));
+    s.run(500);
+    assert_eq!((s.dev("d1").session, s.opened.len(), s.activated), (SessionView::Observed { link: Link::Wifi }, 1, 1));
+
+    // 原来的已经关掉，就重新打开。
+    let mut s = signing_in_on_wire();
+    no_sessions(&mut s, true);
+    s.screen("d1", Via::Once(Link::Wifi));
+    s.run(3_000);
+    assert_eq!((s.opened.len(), s.activated), (2, 0));
+
+    // 再换一条线路没有成功，原来的会话照常显示，哪怕它的发现记录已经过期。
+    let mut s = signing_in_on_wire();
+    look(&mut s, "192.168.1.20", WIFI, 1);
+    s.lost("我的 Mac mini", WIFI);
+    s.screen("d1", Via::Once(Link::Thunderbolt));
+    s.run(500);
+    look(&mut s, "192.168.1.20", WIFI, 2);
+    assert_eq!((s.dev("d1").session, s.opened.len()), (SessionView::Observed { link: Link::Wifi }, 1));
+}
+
+#[test]
+fn a_canceled_sign_in_returns_to_the_old_session() {
+    let mut s = signing_in_on_wire();
+    look(&mut s, "192.168.1.20", WIFI, 25);
+    assert_eq!((s.dev("d1").session, s.labels()[0].as_str()), (SessionView::Observed { link: Link::Wifi }, "改用有线"));
+
+    // 登录时线拔了，旧的会话还在用。
+    let mut s = signing_in_on_wire();
+    s.unplug();
+    look(&mut s, "192.168.1.20", WIFI, 2);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+
+    // 应用退出，两个会话都没了。
+    let mut s = signing_in_on_wire();
+    s.run(11_000);
+    no_sessions(&mut s, false);
+    assert_eq!(s.dev("d1").session, SessionView::None);
+    s.run(31_000);
+    assert!(!s.e.wants_observation(s.now));
+}
+
+#[test]
+fn a_failure_does_not_follow_the_user_to_another_network() {
+    let failed = || {
+        let mut s = one();
+        s.unreachable("192.168.1.20");
+        s.screen("d1", Via::Best);
+        s.run(20_000);
+        assert_eq!((s.snap().icon, s.dev("d1").primary), (Glyph::Attention, Primary::Retry));
+        s
+    };
+    let mut s = failed();
+    s.lost("我的 Mac mini", WIFI);
+    s.ifaces(vec![]);
+    s.run(FAIL_KEEP);
+    assert_eq!((s.snap().icon, s.dev("d1").failure), (Glyph::Offline, Some(FailReason::NoRoute)));
+    s.ifaces(vec![iface(WIFI, "en0", Link::Wifi, "10.0.0.5")]);
+    s.run(10_000);
+    assert_eq!((s.snap().icon, s.dev("d1").primary), (Glyph::Offline, Primary::Search));
+    // 还在原来的网络，对方一直没有回应时照旧提示。
+    let mut s = failed();
+    s.run(30 * 60_000);
+    assert_eq!((s.snap().icon, s.dev("d1").primary), (Glyph::Attention, Primary::Retry));
+}
+
+#[test]
+fn a_dropped_session_is_let_go_after_a_while() {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    s.screen("d1", Via::Best);
+    s.run(500);
+    s.observe("169.254.2.1", USB);
+    s.unplug();
+    let still_open = |s: &mut Sim, ms: Millis| {
+        for _ in 0..ms / 3_000 {
+            no_sessions(s, true);
+            s.run(3_000);
+        }
+    };
+    still_open(&mut s, DROP_KEEP / 2);
+    assert_eq!((s.snap().icon, s.labels()[0].as_str()), (Glyph::Dropped, "用 Wi‑Fi 继续"));
+    // 屏幕共享应用一直没退出。
+    still_open(&mut s, DROP_KEEP);
+    assert_eq!((s.snap().icon, s.labels()[0].as_str()), (Glyph::Wireless, "打开屏幕共享"));
+    assert!(!s.e.wants_observation(s.now), "不再持续查看");
+}
+
+#[test]
+fn macs_with_the_same_name_can_be_told_apart() {
+    let mut s = Sim::with_devices(&["Mac mini", "mac mini", "书房 iMac"]);
+    for i in 0..3 {
+        s.on_wifi(i);
+    }
+    s.run(3_000);
+    assert_eq!(s.labels()[..3], ["Mac mini (mac0.local)", "mac mini (mac1.local)", "书房 iMac"]);
+    let Some(ssh) = find(&s.menu(), "SSH 终端") else { panic!("没有 SSH 终端") };
+    assert_eq!(labels(&ssh.children)[..2], ["Mac mini (mac0.local)", "mac mini (mac1.local)"]);
+    assert!(menu::tooltip(&s.snap()).contains("mac0.local"));
+    s.plug();
+    s.wire(1);
+    s.run(10_000);
+    assert_eq!(titles(&s), ["mac mini (mac1.local) 已接好"]);
+    // 改名后恢复原样，保存的名称从未改变。
+    s.cmd(Command::Rename { device: "d2".into(), name: "工作室".into() }).unwrap();
+    assert_eq!(s.labels()[..2], ["Mac mini", "工作室"]);
+}

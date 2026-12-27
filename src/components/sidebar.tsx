@@ -1,15 +1,16 @@
 import { cn } from "cn";
 import type { ReactNode } from "react";
-import type { Page } from "@/lib/contract";
+import type { NearbyView, Page } from "@/lib/contract";
 import { useSnapshot } from "@/lib/live";
 import { useT } from "@/lib/text";
 import { run, useUi } from "@/lib/ui";
+import { labelOf } from "@/lib/actions";
 import { errorText } from "@/lib/i18n";
 import { useLang } from "@/lib/text";
 import { Icon, type IconName } from "./icon";
 import { GlyphIcon, statusText } from "./link-art";
 
-function Item({ icon, label, active, trail, hint, onClick }: { icon: IconName; label: string; active?: boolean; trail?: ReactNode; hint?: string; onClick: () => void }) {
+function Item({ icon, label, alias, active, trail, hint, onClick }: { icon: IconName; label: string; alias?: string | null; active?: boolean; trail?: ReactNode; hint?: string; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -17,12 +18,15 @@ function Item({ icon, label, active, trail, hint, onClick }: { icon: IconName; l
       aria-current={active ? "page" : undefined}
       aria-label={hint}
       className={cn(
-        "flex h-[34px] w-full shrink-0 items-center gap-2 rounded-lg px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "flex min-h-[34px] w-full shrink-0 items-center gap-2 rounded-lg px-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
         active ? "bg-accent" : "hover:bg-accent/60",
       )}
     >
       <Icon name={icon} className="text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{label}</span>
+        {alias && <span className="truncate pb-1 text-[11px] leading-3.5 text-muted-foreground">{alias}</span>}
+      </span>
       {trail}
     </button>
   );
@@ -38,6 +42,8 @@ export function Sidebar({ page, device }: { page: Page; device: string | null })
     const error = await run({ type: "addDevices", hosts: [host], default: null });
     if (error) tell(errorText(lang, error), true);
   };
+  // 附近的设备和收藏的，或彼此同名时，也写出主机名。
+  const same = ({ name, host }: NearbyView) => [...s.devices.map((d) => d.config.name), ...s.nearby.filter((n) => n.host !== host).map((n) => n.name)].some((n) => n.toLowerCase() === name.toLowerCase());
   return (
     <nav className="m-2 mr-0 flex w-[204px] shrink-0 flex-col rounded-xl bg-sidebar px-2.5 pb-2.5">
       <div data-tauri-drag-region className="h-[46px] shrink-0" />
@@ -49,7 +55,8 @@ export function Sidebar({ page, device }: { page: Page; device: string | null })
             key={d.config.id}
             icon={d.config.icon}
             label={d.config.name}
-            hint={[d.config.name, d.isDefault && s.devices.length > 1 ? t.isDefault : "", statusText(t, d)].filter(Boolean).join("，")}
+            alias={d.alias}
+            hint={[labelOf(d), d.isDefault && s.devices.length > 1 ? t.isDefault : "", statusText(t, d)].filter(Boolean).join("，")}
             active={page === "device" && device === d.config.id}
             trail={<GlyphIcon glyph={d.glyph} size={11} className="text-muted-foreground" />}
             onClick={() => go("device", d.config.id)}
@@ -58,7 +65,7 @@ export function Sidebar({ page, device }: { page: Page; device: string | null })
         {s.devices.length > 0 && s.nearby.length > 0 && <div className="mx-2 my-2 h-px shrink-0 bg-border" />}
         {s.devices.length > 0 &&
           s.nearby.map((n) => (
-            <Item key={n.host} icon={n.icon} label={n.name} hint={t.addName(n.name)} trail={<Icon name="plus" size={14} className="text-muted-foreground" />} onClick={() => void add(n.host)} />
+            <Item key={n.host} icon={n.icon} label={n.name} alias={same(n) ? n.host : null} hint={t.addName(same(n) ? `${n.name} (${n.host})` : n.name)} trail={<Icon name="plus" size={14} className="text-muted-foreground" />} onClick={() => void add(n.host)} />
           ))}
       </div>
       <div className="flex flex-col gap-0.5 pt-2">

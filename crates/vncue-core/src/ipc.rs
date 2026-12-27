@@ -93,26 +93,24 @@ pub struct Check {
     pub detail: Option<String>,
 }
 
-/// 命令行里怎么称呼一台设备。有重名时加上主机名才分得清，原样写回来也能认出是哪一台。
-pub fn label(devices: &[&Device], device: &Device) -> String {
-    let same = devices.iter().filter(|d| d.name.to_lowercase() == device.name.to_lowercase()).count();
-    if same > 1 { format!("{} ({})", device.name, device.hosts.first().unwrap_or(&device.id)) } else { device.name.clone() }
-}
-
-/// 设备名可只写一部分。完全相同优先，其次是主机名相同，最后是包含。
-pub fn match_name<'a>(devices: &[&'a Device], query: &str) -> Vec<&'a Device> {
+/// 用名称找设备，每台写成（称呼，设备），称呼见 `DeviceView::label`。
+/// 名称可只写一部分。称呼完全相同优先，其次是名称、主机名相同，最后是名称包含。
+pub fn match_name<'a>(devices: &'a [(String, &'a Device)], query: &str) -> Vec<&'a (String, &'a Device)> {
     let query = query.trim().to_lowercase();
-    let pick = |f: &dyn Fn(&Device) -> bool| -> Vec<&'a Device> { devices.iter().filter(|d| f(d)).copied().collect() };
-    let ways: [&dyn Fn(&Device) -> bool; 4] =
-        [&|d| label(devices, d).to_lowercase() == query, &|d| d.name.to_lowercase() == query, &|d| d.knows_host(&query), &|d| {
-            d.name.to_lowercase().contains(&query)
-        }];
-    ways.into_iter().map(pick).find(|found| !found.is_empty()).unwrap_or_default()
+    // 数字越小越吻合。
+    let rank = |label: &str, d: &Device| {
+        let name = d.name.to_lowercase();
+        let ways = [label.to_lowercase() == query, name == query, d.knows_host(&query), name.contains(&query)];
+        ways.iter().position(|hit| *hit)
+    };
+    let Some(best) = devices.iter().filter_map(|(label, d)| rank(label, d)).min() else { return Vec::new() };
+    devices.iter().filter(|(label, d)| rank(label, d) == Some(best)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::Prefs;
 
     #[test]
     fn names_match_partially_but_exact_wins() {
@@ -126,8 +124,7 @@ mod tests {
     #[test]
     fn same_names_can_be_told_apart_by_host() {
         let all = [device("1", "Mac mini", "a.local"), device("2", "mac mini", "b.local"), device("3", "我的 Mac mini", "c.local")];
-        let list: Vec<&Device> = all.iter().collect();
-        let labels: Vec<String> = all.iter().map(|d| label(&list, d)).collect();
+        let labels: Vec<String> = named(&all).into_iter().map(|(label, _)| label).collect();
         assert_eq!(labels, ["Mac mini (a.local)", "mac mini (b.local)", "我的 Mac mini"]);
         assert_eq!(ids(&all, "Mac mini"), ["1", "2"]);
         // 从候选里选了哪一台，再问一次就只剩那一台。
@@ -141,8 +138,13 @@ mod tests {
         Device { id: id.into(), name: name.into(), hosts: vec![host.into()], ..Default::default() }
     }
 
-    fn ids<'a>(all: &'a [Device], query: &str) -> Vec<&'a str> {
-        match_name(&all.iter().collect::<Vec<_>>(), query).into_iter().map(|d| d.id.as_str()).collect()
+    fn named(all: &[Device]) -> Vec<(String, &Device)> {
+        let prefs = Prefs { devices: all.to_vec(), ..Default::default() };
+        all.iter().map(|d| (prefs.label(d), d)).collect()
+    }
+
+    fn ids(all: &[Device], query: &str) -> Vec<String> {
+        match_name(&named(all), query).into_iter().map(|(_, d)| d.id.clone()).collect()
     }
 
     #[test]

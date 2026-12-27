@@ -12,9 +12,9 @@ use tauri::ipc::Channel;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vncue_core::command::{Command, CommandError, Page, Source, Via};
 use vncue_core::engine::{Ack, Effect, Engine, Event};
-use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, label, match_name};
+use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, match_name};
 use vncue_core::model::{Link, Millis, Service};
-use vncue_core::prefs::{Device, Language, SettingChange, Settings};
+use vncue_core::prefs::{Language, SettingChange, Settings};
 use vncue_core::text::{Lang, T};
 use vncue_core::view::{Access, Facts, FailReason, Push, PushBody, Snapshot};
 use vncue_macos::{clock, dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
@@ -469,8 +469,10 @@ impl Runtime {
             Command::CheckUpdate => updater::check(&self.app, &self.handle),
             Command::DownloadUpdate => updater::download(&self.app, &self.handle),
             Command::InstallUpdate { now } => {
-                if updater::choose(&self.app, now) && now {
-                    self.windows.quit();
+                if !now {
+                    updater::install_on_quit(&self.app);
+                } else if updater::ready(&self.app) {
+                    self.windows.relaunch();
                 }
             }
             Command::CancelUpdate => updater::cancel(&self.app, &self.handle),
@@ -526,7 +528,6 @@ impl Runtime {
     fn answer(&mut self, action: Action, reply: oneshot::Sender<Reply>) {
         let snapshot = self.engine.snapshot(now());
         let lang = snapshot.facts.lang;
-        let saved: Vec<&Device> = snapshot.devices.iter().map(|d| &d.config).collect();
         let result = match action {
             Action::Status => Ok(Reply::Status {
                 lang,
@@ -534,7 +535,7 @@ impl Runtime {
                     .devices
                     .iter()
                     .map(|d| StatusLine {
-                        name: label(&saved, &d.config),
+                        name: d.label(),
                         is_default: d.is_default,
                         link: d.link,
                         latency_ms: d.latency_ms,
@@ -608,14 +609,14 @@ fn pick(s: &Snapshot, query: Option<&str>) -> Result<(String, String), Reply> {
     if s.devices.is_empty() {
         return Err(Reply::Error { code: ErrorCode::NoDevice, message: lang.t(T::CliNoDevice).into() });
     }
-    let saved: Vec<&Device> = s.devices.iter().map(|d| &d.config).collect();
+    let saved: Vec<_> = s.devices.iter().map(|d| (d.label(), &d.config)).collect();
     let found = match query {
-        None => saved.iter().filter(|d| Some(&d.id) == s.default_device.as_ref()).copied().collect(),
+        None => saved.iter().filter(|(_, d)| Some(&d.id) == s.default_device.as_ref()).collect(),
         Some(q) => match_name(&saved, q),
     };
     match found.as_slice() {
-        [d] => Ok((d.id.clone(), label(&saved, d))),
+        [(label, d)] => Ok((d.id.clone(), label.clone())),
         [] => Err(Reply::Error { code: ErrorCode::NotFound, message: lang.not_found(query.unwrap_or_default()) }),
-        many => Err(Reply::Ambiguous { candidates: many.iter().map(|d| label(&saved, d)).collect(), lang }),
+        many => Err(Reply::Ambiguous { candidates: many.iter().map(|(label, _)| label.clone()).collect(), lang }),
     }
 }

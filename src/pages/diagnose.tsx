@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { labelOf } from "@/lib/actions";
 import { bridge } from "@/lib/bridge";
 import type { Command, DeviceView, Diagnosis, Service } from "@/lib/contract";
 import { failureText, linkName, serviceName } from "@/lib/i18n";
@@ -35,8 +36,8 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
     s.devices.length > 1 ? (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="secondary" aria-label={`${t.switchDevice}，${d.config.name}`} className="-ml-2.5 h-[34px] max-w-[260px] px-2.5 text-lg font-semibold">
-            <span className="truncate">{d.config.name}</span>
+          <Button variant="secondary" aria-label={`${t.switchDevice}，${labelOf(d)}`} className="-ml-2.5 h-[34px] max-w-[260px] px-2.5 text-lg font-semibold">
+            <span className="truncate">{labelOf(d)}</span>
             <Icon name="updown" size={16} className="text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
@@ -45,7 +46,10 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
             {s.devices.map((o) => (
               <DropdownMenuRadioItem key={o.config.id} value={o.config.id}>
                 <Icon name={o.config.icon} size={16} />
-                <span className="flex-1 truncate">{o.config.name}</span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{o.config.name}</span>
+                  {o.alias && <span className="truncate text-[11px] leading-3.5 opacity-80">{o.alias}</span>}
+                </span>
                 <GlyphIcon glyph={o.glyph} size={13} />
                 <span className="min-w-9 text-right text-xs tabular-nums opacity-80">{statusText(t, o)}</span>
               </DropdownMenuRadioItem>

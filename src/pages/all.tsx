@@ -5,7 +5,7 @@ import { Heading, IconButton, Screen } from "@/components/layout";
 import { GlyphIcon, statusText } from "@/components/link-art";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { shortText } from "@/lib/actions";
+import { labelOf, shortText } from "@/lib/actions";
 import type { DeviceView, Service } from "@/lib/contract";
 import { failureText } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
@@ -53,7 +53,7 @@ function Card({ d, onRemove }: { d: DeviceView; onRemove: () => void }) {
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <article aria-label={d.config.name} className="relative flex flex-col items-center gap-1.5 rounded-2xl bg-card px-3.5 pt-[26px] pb-3.5">
+        <article aria-label={labelOf(d)} className="relative flex flex-col items-center gap-1.5 rounded-2xl bg-card px-3.5 pt-[26px] pb-3.5">
           {d.isDefault && (
             <span role="img" aria-label={t.isDefault} className="absolute top-3 left-3.5 text-muted-foreground">
               <Icon name="star" size={16} />
@@ -67,10 +67,11 @@ function Card({ d, onRemove }: { d: DeviceView; onRemove: () => void }) {
           <button
             type="button"
             onClick={() => go("device", id)}
-            className="flex max-w-full flex-col items-center gap-1.5 rounded-xl px-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="mb-1.5 flex max-w-full flex-col items-center gap-1.5 rounded-xl px-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             <Icon name={d.config.icon} size={68} weight={0.85} className={off ? "opacity-45" : undefined} />
             <span className="max-w-full truncate text-sm leading-5 font-semibold">{d.config.name}</span>
+            {d.alias && <span className="max-w-full truncate text-xs text-muted-foreground">{d.alias}</span>}
             <span className="flex h-[22px] items-center gap-2 text-muted-foreground tabular-nums">
               <GlyphIcon glyph={d.glyph} size={17} className="text-foreground" />
               {d.serviceFailure ? (
@@ -82,7 +83,7 @@ function Card({ d, onRemove }: { d: DeviceView; onRemove: () => void }) {
               )}
             </span>
           </button>
-          <Button variant={d.isDefault && !off ? "default" : "secondary"} className="mt-1.5 w-full px-2" disabled={!d.action} onClick={() => void run(d.action)}>
+          <Button variant={d.isDefault && !off ? "default" : "secondary"} className="mt-auto w-full px-2" disabled={!d.action} onClick={() => void run(d.action)}>
             <span className="truncate">{shortText(lang, d)}</span>
           </Button>
         </article>

@@ -29,7 +29,9 @@ impl Store {
                 }
                 Err(LoadError::Corrupt) => {
                     // 留一份损坏的原件，便于用户找回。
-                    let _ = fs::rename(store.file(), store.dir.join("preferences.damaged.json"));
+                    if let Err(e) = fs::rename(store.file(), store.spare()) {
+                        tracing::warn!(kind = ?e.kind(), "损坏的偏好没有留存");
+                    }
                     Prefs::default()
                 }
             },
@@ -41,6 +43,12 @@ impl Store {
 
     fn file(&self) -> PathBuf {
         self.dir.join("preferences.json")
+    }
+
+    /// 损坏的原件放在哪里。之前留下的不覆盖，用户可能还没找回。
+    fn spare(&self) -> PathBuf {
+        let name = |n: u32| if n == 1 { "preferences.damaged.json".into() } else { format!("preferences.damaged-{n}.json") };
+        (1..).map(|n| self.dir.join(name(n))).find(|p| !p.exists()).expect("总有没用过的名称")
     }
 
     pub fn save(&self, prefs: &Prefs) -> bool {
@@ -94,6 +102,11 @@ mod tests {
         fs::write(dir.join("preferences.json"), "{oops").unwrap();
         Store::open(dir.clone()).unwrap();
         assert_eq!(fs::read_to_string(dir.join("preferences.damaged.json")).unwrap(), "{oops");
+        // 再次损坏时，之前留下的还在。
+        fs::write(dir.join("preferences.json"), "{again").unwrap();
+        Store::open(dir.clone()).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("preferences.damaged.json")).unwrap(), "{oops");
+        assert_eq!(fs::read_to_string(dir.join("preferences.damaged-2.json")).unwrap(), "{again");
         fs::remove_dir_all(dir).unwrap();
     }
 }

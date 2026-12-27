@@ -2,6 +2,7 @@
 
 use crate::handoff::{self, InvalidInput};
 use crate::model::{DeviceId, RoutePolicy, normalize_host};
+use crate::view::labeled;
 use serde::{Deserialize, Serialize};
 
 /// 偏好的格式版本。新增旧版读不懂的内容时必须加一，例如给选项增加新的取值：
@@ -273,6 +274,17 @@ impl Prefs {
 
     pub fn device_mut(&mut self, id: &str) -> Option<&mut Device> {
         self.devices.iter_mut().find(|d| d.id == id)
+    }
+
+    /// 有同名设备时，用来区分的主机名。
+    pub fn alias(&self, device: &Device) -> Option<String> {
+        let name = device.name.to_lowercase();
+        let same = self.devices.iter().any(|d| d.id != device.id && d.name.to_lowercase() == name);
+        same.then(|| device.hosts.first().unwrap_or(&device.id).clone())
+    }
+
+    pub fn label(&self, device: &Device) -> String {
+        labeled(&device.name, self.alias(device).as_deref())
     }
 
     pub fn parse(text: &str) -> Result<Self, LoadError> {

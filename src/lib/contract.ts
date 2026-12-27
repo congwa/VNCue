@@ -82,7 +82,11 @@ export type IdentityCandidate = { host: string, name: string, link: Link | null,
 
 export type ServiceFailure = { service: Service, reason: FailReason, };
 
-export type DeviceView = { config: Device, isDefault: boolean, 
+export type DeviceView = { config: Device, 
+/**
+ * 有同名设备时，用来区分的主机名。
+ */
+alias: string | null, isDefault: boolean, 
 /**
  * 实际生效的线路设置（设备自己的，或默认线路）。
  */

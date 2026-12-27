@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import type { DeviceDraft, DeviceView } from "@/lib/contract";
+import { labelOf } from "@/lib/actions";
 import { bridge } from "@/lib/bridge";
 import { errorText, policyName, type Texts } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
@@ -79,7 +80,7 @@ export function RemoveDialog({ d, onClose }: { d: DeviceView | null; onClose: ()
     <Confirm
       open={d !== null}
       onClose={onClose}
-      title={t.removeTitle(d?.config.name ?? "")}
+      title={t.removeTitle(d ? labelOf(d) : "")}
       note={t.removeNote}
       action={t.removeConfirm}
       danger
@@ -233,7 +234,7 @@ export function UnsavedDialog() {
   const lang = useLang();
   const tell = useUi((u) => u.tell);
   const dirty = Object.keys(drafts).filter((id) => isDirty(drafts[id]!));
-  const names = dirty.map((id) => s.devices.find((d) => d.config.id === id)?.config.name).filter(Boolean);
+  const names = s.devices.filter((d) => dirty.includes(d.config.id)).map(labelOf);
   const leave = () => {
     const quit = asking?.quit ?? false;
     ask(null);
