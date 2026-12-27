@@ -1,6 +1,7 @@
 //! 管理窗口的生命周期：未创建、创建中、已打开、关闭中。始终最多一个。
 
 use crate::runtime::Handle;
+use crate::terminate::{self, Answer};
 use crate::tray::on_main;
 use crate::{socket, updater};
 use std::path::PathBuf;
@@ -14,6 +15,8 @@ use vncue_core::view::PushBody;
 
 pub const LABEL: &str = "main";
 const READY_LIMIT: Duration = Duration::from_secs(10);
+/// 关窗后过这么久才从程序坞移除。来回切换太快时，程序坞会留下多余的图标。
+const DOCK_LINGER: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -38,7 +41,11 @@ struct State {
     leaving: bool,
     /// 这次退出是为了安装更新并重新打开。
     relaunch: bool,
+    /// 系统正等着答复能不能退出。
+    awaited: bool,
     theme: Option<Theme>,
+    /// 正显示在程序坞里。
+    docked: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -61,6 +68,27 @@ impl State {
         }
         self.leaving = true;
         Leave::Go
+    }
+
+    /// 系统要求退出。注销、重启和关机不因未保存的编辑而拦下。
+    fn terminate(&mut self, session_ending: bool) -> Leave {
+        if session_ending {
+            self.dirty = false;
+        }
+        let next = self.leave(false);
+        self.awaited = next != Leave::Ask;
+        next
+    }
+
+    /// 窗口要显示。返回真表示需要放进程序坞。
+    fn dock(&mut self) -> bool {
+        !std::mem::replace(&mut self.docked, true)
+    }
+
+    /// 编号为 `instance` 的窗口关闭已有一阵。期间没有重新打开时返回真，表示可以从程序坞移除。
+    fn undock(&mut self, instance: u64) -> bool {
+        let idle = self.phase == Phase::None && self.instance == instance;
+        idle && std::mem::take(&mut self.docked)
     }
 }
 
@@ -172,7 +200,9 @@ impl Windows {
     fn focus(&self) {
         let Some(w) = self.window() else { return };
         // 有窗口时才出现在程序坞和应用切换器中。
-        let _ = self.app.set_activation_policy(ActivationPolicy::Regular);
+        if self.lock().dock() {
+            let _ = self.app.set_activation_policy(ActivationPolicy::Regular);
+        }
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -231,7 +261,15 @@ impl Windows {
             // 等旧窗口完全移除后再创建。
             on_main(move || this.show(target.0, target.1));
         } else {
-            let _ = self.app.set_activation_policy(ActivationPolicy::Accessory);
+            let this = self.clone();
+            async_runtime::spawn(async move {
+                tokio::time::sleep(DOCK_LINGER).await;
+                on_main(move || {
+                    if this.lock().undock(instance) {
+                        let _ = this.app.set_activation_policy(ActivationPolicy::Accessory);
+                    }
+                });
+            });
         }
     }
 
@@ -260,24 +298,53 @@ impl Windows {
         self.leave(true);
     }
 
+    /// 系统要求退出，见 [`terminate`]。
+    pub fn terminate(&self, session_ending: bool) -> Answer {
+        let next = self.lock().terminate(session_ending);
+        match next {
+            Leave::Already => {}
+            Leave::Ask => {
+                self.ask();
+                return Answer::Cancel;
+            }
+            // 系统等不了安装更新，中途被结束会损坏应用。
+            Leave::Go => self.wind_down(false, !session_ending),
+        }
+        Answer::Later
+    }
+
     fn leave(&self, relaunch: bool) {
         let next = self.lock().leave(relaunch);
         match next {
-            Leave::Already => return,
-            Leave::Ask => {
-                self.handle.push(PushBody::AskClose { quit: true });
-                let this = self.clone();
-                on_main(move || this.focus());
-                return;
-            }
-            Leave::Go => {}
+            Leave::Already => {}
+            Leave::Ask => self.ask(),
+            Leave::Go => self.wind_down(relaunch, true),
         }
+    }
+
+    fn ask(&self) {
+        self.handle.push(PushBody::AskClose { quit: true });
+        let this = self.clone();
+        on_main(move || this.focus());
+    }
+
+    /// 收尾后结束应用。
+    fn wind_down(&self, relaunch: bool, install: bool) {
         let this = self.clone();
         async_runtime::spawn(async move {
             this.handle.stop().await;
             let _ = std::fs::remove_file(socket::path(&this.dir));
-            let restart = updater::finish(&this.app, relaunch);
-            on_main(move || if restart { this.app.restart() } else { this.app.exit(0) });
+            let restart = install && updater::finish(&this.app, relaunch);
+            terminate::on_main_loop(move || {
+                let awaited = this.lock().awaited;
+                if restart {
+                    this.app.restart()
+                } else if awaited {
+                    terminate::proceed()
+                } else {
+                    this.app.exit(0)
+                }
+            });
         });
     }
 }
@@ -303,5 +370,38 @@ mod tests {
         s.dirty = false;
         let relaunch = s.relaunch;
         assert_eq!((s.leave(relaunch), s.relaunch), (Leave::Go, true));
+    }
+
+    #[test]
+    fn reopening_soon_keeps_the_dock_icon() {
+        let mut s = State { phase: Phase::Open, instance: 1, ..Default::default() };
+        assert!(s.dock());
+        assert!(!s.dock(), "已经在程序坞里就不再切换");
+        // 第一个窗口关闭后马上打开第二个，再关闭。
+        s.phase = Phase::None;
+        (s.phase, s.instance) = (Phase::Creating, 2);
+        assert!(!s.undock(1));
+        assert!(!s.dock());
+        s.phase = Phase::None;
+        assert!(!s.undock(1), "由最后关闭的那个窗口决定");
+        assert!(s.undock(2));
+        assert!(!s.undock(2) && s.dock());
+    }
+
+    #[test]
+    fn a_system_quit_asks_first_unless_the_session_is_ending() {
+        let editing = || State { phase: Phase::Open, dirty: true, ..Default::default() };
+        let mut s = editing();
+        assert_eq!((s.terminate(false), s.awaited, s.leaving), (Leave::Ask, false, false));
+        // 处理完编辑后由应用自己退出，系统已经不在等了。
+        s.dirty = false;
+        assert_eq!((s.leave(false), s.awaited), (Leave::Go, false));
+        // 已经在退出时又收到系统的请求，收尾完成后要答复。
+        assert_eq!((s.terminate(false), s.awaited), (Leave::Already, true));
+
+        let mut s = editing();
+        assert_eq!((s.terminate(true), s.awaited), (Leave::Go, true), "注销和关机不拦截");
+        let mut s = State::default();
+        assert_eq!((s.terminate(false), s.awaited), (Leave::Go, true));
     }
 }

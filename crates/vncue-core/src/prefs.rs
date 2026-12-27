@@ -120,7 +120,8 @@ impl Device {
 pub struct DeviceDraft {
     pub name: String,
     pub route: Option<RoutePolicy>,
-    pub is_default: bool,
+    /// 用户在这份草稿里打开了“设为默认”。只能设为默认，不能取消。
+    pub make_default: bool,
     pub ssh_user: String,
     pub ssh_port: Option<u32>,
     pub share: String,

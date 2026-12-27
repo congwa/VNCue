@@ -62,10 +62,11 @@ export function resolve(page: Page, device: string | null, s: Snapshot): { page:
   return { page, device: found ?? fallback };
 }
 
-export const toDraft = (d: Device, isDefault: boolean): DeviceDraft => ({
+export const toDraft = (d: Device): DeviceDraft => ({
   name: d.name,
   route: d.route,
-  isDefault,
+  // 是不是默认设备会在别处改变，草稿里只记用户有没有要求设为默认。
+  makeDefault: false,
   sshUser: d.sshUser ?? "",
   sshPort: d.sshPort,
   share: d.share ?? "",
@@ -73,12 +74,12 @@ export const toDraft = (d: Device, isDefault: boolean): DeviceDraft => ({
 });
 
 export function openDraft(d: DeviceView): Draft {
-  const base = toDraft(d.config, d.isDefault);
+  const base = toDraft(d.config);
   return { base, rev: d.config.rev, value: base, port: base.sshPort?.toString() ?? "" };
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-export const FIELDS = ["name", "route", "isDefault", "sshUser", "sshPort", "share", "tailnet"] as const;
+export const FIELDS = ["name", "route", "sshUser", "sshPort", "share", "tailnet"] as const;
 export type Field = (typeof FIELDS)[number];
 
 export const isDirty = (d: Draft) => !same(d.value, d.base) || d.port !== (d.base.sshPort?.toString() ?? "");

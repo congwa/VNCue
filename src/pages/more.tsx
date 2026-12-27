@@ -69,7 +69,7 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
             <RouteSelect label={t.route} value={v.route} device={d} follow={s.settings.defaultRoute} onOpenChange={onRoutesOpen} onChange={(route) => edit({ route })} />
           </Row>
           <Row icon="star" title={t.setDefault}>
-            <Switch aria-label={t.setDefault} checked={v.isDefault} disabled={d.isDefault} onCheckedChange={(isDefault) => edit({ isDefault })} />
+            <Switch aria-label={t.setDefault} checked={d.isDefault || v.makeDefault} disabled={d.isDefault} onCheckedChange={(makeDefault) => edit({ makeDefault })} />
           </Row>
         </Group>
         <Group>

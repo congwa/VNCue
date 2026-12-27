@@ -754,7 +754,7 @@ fn tailscale_is_only_a_fallback_and_never_with_wired_only() {
         draft: crate::prefs::DeviceDraft {
             name: "我的 Mac mini".into(),
             route: None,
-            is_default: true,
+            make_default: false,
             ssh_user: String::new(),
             ssh_port: None,
             share: String::new(),
@@ -908,7 +908,7 @@ fn stale_edits_report_the_conflict() {
     let draft = crate::prefs::DeviceDraft {
         name: "工作室".into(),
         route: None,
-        is_default: true,
+        make_default: false,
         ssh_user: "me".into(),
         ssh_port: Some(2222),
         share: "公共".into(),
@@ -920,6 +920,28 @@ fn stale_edits_report_the_conflict() {
     assert_eq!(current.route, Some(RoutePolicy::WiredOnly));
     s.cmd(save(1)).unwrap();
     assert_eq!(s.e.prefs().devices[0].name, "工作室");
+}
+
+#[test]
+fn saving_other_fields_keeps_the_default_chosen_meanwhile() {
+    let mut s = many(2);
+    let draft = |make_default| crate::prefs::DeviceDraft {
+        name: "工作室".into(),
+        route: None,
+        make_default,
+        ssh_user: String::new(),
+        ssh_port: None,
+        share: String::new(),
+        tailnet: None,
+    };
+    // 打开默认设备的草稿后，在别处把另一台设为默认。
+    s.cmd(Command::SetDefault { device: "d2".into() }).unwrap();
+    s.cmd(Command::SaveDevice { device: "d1".into(), base_rev: 0, draft: draft(false) }).unwrap();
+    assert_eq!(s.e.prefs().devices[0].name, "工作室");
+    assert_eq!(s.e.default_device().as_deref(), Some("d2"));
+    // 在草稿里明确打开了“设为默认”才改。
+    s.cmd(Command::SaveDevice { device: "d1".into(), base_rev: 1, draft: draft(true) }).unwrap();
+    assert_eq!(s.e.default_device().as_deref(), Some("d1"));
 }
 
 #[test]

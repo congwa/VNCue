@@ -1,5 +1,6 @@
 //! VNCue 桌面应用入口。启动时只有菜单栏图标，没有窗口和 WebView。
 
+mod app_menu;
 mod cli_install;
 mod commands;
 mod glyph;
@@ -9,16 +10,15 @@ mod selftest;
 mod shortcut;
 mod socket;
 mod store;
+mod terminate;
 mod tray;
 mod updater;
 mod window;
 
 use std::path::PathBuf;
-use tauri::menu::{AboutMetadata, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{ActivationPolicy, AppHandle, Manager, RunEvent, WindowEvent, async_runtime};
-use vncue_core::command::{Command, Page, Source};
+use vncue_core::command::{Command, Source};
 use vncue_core::engine::Event;
-use vncue_core::text::T;
 use vncue_macos::power::{self, Signal};
 
 /// 登录启动和命令行唤起时带上，不恢复窗口。
@@ -81,9 +81,10 @@ fn main() {
             let app = app.handle().clone();
             let dir = data_dir(&app)?;
             let (store, prefs) = store::Store::open(dir.clone())?;
-            app.set_menu(app_menu(&app)?)?;
+            app_menu::install(&app, runtime::language(&prefs.settings))?;
             let windows = window::Windows::new(&app, handle.clone(), dir.clone());
             app.manage(windows.clone());
+            terminate::install(windows.clone());
             let tray = tray::Tray::new(&app, handle.clone())?;
             observe_power(&handle, &tray);
             let parts = runtime::Parts { app, handle: handle.clone(), store, prefs, tray, windows };
@@ -122,26 +123,4 @@ fn observe_power(handle: &runtime::Handle, tray: &std::sync::Arc<tray::Tray>) {
     });
     // 与应用同寿命。
     std::mem::forget(subscription);
-}
-
-/// 窗口打开时的应用菜单，提供标准的编辑和窗口快捷键。
-fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let lang = if vncue_macos::open::prefers_chinese() { vncue_core::text::Lang::Zh } else { vncue_core::text::Lang::En };
-    let id = |c: &Command| serde_json::to_string(c).expect("操作总能序列化");
-    let settings = id(&Command::OpenWindow { page: Page::Settings, device: None });
-    let settings = MenuItemBuilder::with_id(settings, lang.t(T::Settings)).accelerator("Super+Comma").build(app)?;
-    let quit = MenuItemBuilder::with_id(id(&Command::Quit), lang.t(T::Quit)).accelerator("Super+KeyQ").build(app)?;
-    let main = SubmenuBuilder::new(app, "VNCue")
-        .about(Some(AboutMetadata::default()))
-        .separator()
-        .item(&settings)
-        .separator()
-        .hide()
-        .hide_others()
-        .separator()
-        .item(&quit)
-        .build()?;
-    let edit = SubmenuBuilder::new(app, lang.t(T::Edit)).undo().redo().separator().cut().copy().paste().select_all().build()?;
-    let window = SubmenuBuilder::new(app, lang.t(T::Window)).minimize().close_window().build()?;
-    MenuBuilder::new(app).items(&[&main, &edit, &window]).build()
 }

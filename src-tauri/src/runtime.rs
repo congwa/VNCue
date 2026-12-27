@@ -3,7 +3,7 @@
 use crate::store::Store;
 use crate::tray::{Tray, on_main};
 use crate::window::Windows;
-use crate::{cli_install, shortcut, updater};
+use crate::{app_menu, cli_install, shortcut, updater};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -141,7 +141,7 @@ pub fn now() -> Millis {
     clock::millis()
 }
 
-fn language(settings: &Settings) -> Lang {
+pub fn language(settings: &Settings) -> Lang {
     match settings.language {
         Language::Zh => Lang::Zh,
         Language::En => Lang::En,
@@ -391,7 +391,11 @@ impl Runtime {
             self.windows.set_theme(after.appearance);
         }
         if before.language != after.language {
-            self.change_facts(|f| f.lang = language(&after));
+            let (app, lang) = (self.app.clone(), language(&after));
+            self.change_facts(|f| f.lang = lang);
+            on_main(move || {
+                let _ = app_menu::install(&app, lang).inspect_err(|error| tracing::warn!(%error, "应用菜单没有更新"));
+            });
         }
         Ok(())
     }

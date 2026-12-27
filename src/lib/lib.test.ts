@@ -1,10 +1,12 @@
 import { base, demoBridge, device } from "@/dev/demo";
-import type { Point, Push } from "./contract";
+import { setBridge } from "./bridge";
+import type { Command, CommandError, Point, Push } from "./contract";
 import { errorText, failureText, reasonText, texts } from "./i18n";
 import { getSnapshot, receiver } from "./live";
+import { saveDraft } from "./save";
 import { runs, silences, ticks, toSeries } from "./series";
 import { fromEvent, toCaps } from "./shortcut";
-import { isDirty, merge, openDraft, resolve, toDraft } from "./ui";
+import { isDirty, merge, openDraft, resolve, toDraft, useUi } from "./ui";
 
 const snap = (window: number, seq: number, version: number): Push => ({ window, seq, body: { type: "snapshot", snapshot: base({ version }) } });
 
@@ -66,7 +68,27 @@ describe("草稿合并", () => {
   it("改回原样就不算有改动", () => {
     expect(isDirty(draft)).toBe(false);
     expect(isDirty(mine)).toBe(true);
-    expect(isDirty({ ...draft, value: toDraft(d.config, d.isDefault) })).toBe(false);
+    expect(isDirty({ ...draft, value: toDraft(d.config) })).toBe(false);
+  });
+  it("只有用户要求时才提交“设为默认”，合并后仍然保留", async () => {
+    const star = device("a", "A", "usb", 1, { isDefault: true });
+    const save = async (change: Partial<typeof draft.value>) => {
+      const sent: Extract<Command, { type: "saveDevice" }>[] = [];
+      setBridge({
+        ...demoBridge("wired"),
+        run: async (c) => {
+          if (c.type !== "saveDevice") return;
+          sent.push(c);
+          if (c.baseRev !== 1) throw { type: "conflict", current: { ...star.config, rev: 1, sshUser: "sam" } } satisfies CommandError;
+        },
+      });
+      const opened = openDraft(star);
+      useUi.getState().setDraft("a", { ...opened, rev: 0, value: { ...opened.value, ...change } });
+      expect(await saveDraft("a")).toBeNull();
+      return sent.map((c) => c.draft);
+    };
+    expect(await save({ name: "我的" })).toMatchObject([{ makeDefault: false }, { name: "我的", sshUser: "sam", makeDefault: false }]);
+    expect(await save({ makeDefault: true })).toMatchObject([{ makeDefault: true }, { sshUser: "sam", makeDefault: true }]);
   });
 });
 

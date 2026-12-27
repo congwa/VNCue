@@ -132,7 +132,7 @@ export function demoBridge(name: string): Fake {
         if (d.config.rev !== c.baseRev) throw { type: "conflict", current: d.config } satisfies CommandError;
         if (!c.draft.name.trim()) throw { type: "invalid", field: "name" } satisfies CommandError;
         edit(c.device, (x) => ({ ...x, name: c.draft.name, route: c.draft.route, sshUser: c.draft.sshUser || null, sshPort: c.draft.sshPort, share: c.draft.share || null, tailnet: c.draft.tailnet }));
-        if (c.draft.isDefault) apply({ type: "setDefault", device: c.device });
+        if (c.draft.makeDefault) apply({ type: "setDefault", device: c.device });
         break;
       }
       case "setDefault":

@@ -38,7 +38,11 @@ route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: n
  */
 changedFingerprint: ChangedFingerprint | null, share: string | null, tailnet: Tailnet | null, };
 
-export type DeviceDraft = { name: string, route: RoutePolicy | null, isDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, };
+export type DeviceDraft = { name: string, route: RoutePolicy | null, 
+/**
+ * 用户在这份草稿里打开了“设为默认”。只能设为默认，不能取消。
+ */
+makeDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, };
 
 export type Appearance = "auto" | "light" | "dark";
 
