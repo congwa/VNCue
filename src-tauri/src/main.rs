@@ -101,8 +101,8 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("VNCue 无法启动");
     app.run(|app, event| match event {
-        // 关闭最后一个窗口会引发退出请求；没有明确退出时继续常驻。
-        RunEvent::ExitRequested { code: None, api, .. } if !app.state::<window::Windows>().leaving() => api.prevent_exit(),
+        // 关闭最后一个窗口引发的退出请求没有退出码，一律拦下：平时继续常驻，正在退出时由收尾流程结束应用。
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
         RunEvent::Reopen { .. } => app.state::<window::Windows>().show_last(),
         _ => {}
     });

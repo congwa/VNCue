@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { App } from "./app";
 import { demoBridge, type Fake, scenes } from "./dev/demo";
 import { setBridge } from "./lib/bridge";
-import { failureText } from "./lib/i18n";
+import { errorText, failureText } from "./lib/i18n";
 
 async function open(scene: string, prepare?: (b: Fake) => void) {
   const fake = demoBridge(scene);
@@ -181,6 +181,25 @@ describe("编辑设备", () => {
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(fake.calls).toContain("close:true"));
     expect(fake.snapshot().devices[0]!.config.name).toBe("工作室");
+  });
+
+  it("从别的页面关窗，保存没通过时说明原因并标出那一栏", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("更多"));
+    await user.type(screen.getByLabelText("SSH 端口"), "70000");
+    await user.click(button("设置"));
+    act(() => fake.push({ type: "askClose", quit: false }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "保存" }));
+    const reason = errorText("zh", { type: "invalid", field: "port" });
+    await waitFor(() => expect(screen.getAllByRole("status").map((x) => x.textContent)).toContain(reason));
+    const port = screen.getByLabelText("SSH 端口");
+    expect(port.getAttribute("aria-invalid")).toBe("true");
+    expect(fake.calls.filter((c) => c.startsWith("close"))).toEqual([]);
+    await user.type(port, "{Backspace}");
+    expect(port.getAttribute("aria-invalid")).toBe("false");
+    // 换页后收起旧提示。
+    await user.click(button("设置"));
+    expect(screen.getAllByRole("status").map((x) => x.textContent)).not.toContain(reason);
   });
 
   it("移除前先确认", async () => {

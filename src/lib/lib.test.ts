@@ -2,7 +2,7 @@ import { base, demoBridge, device } from "@/dev/demo";
 import { setBridge } from "./bridge";
 import type { Command, CommandError, Point, Push } from "./contract";
 import { errorText, failureText, reasonText, texts } from "./i18n";
-import { getSnapshot, receiver } from "./live";
+import { getSnapshot, receiver, resetLive } from "./live";
 import { saveDraft } from "./save";
 import { runs, silences, ticks, toSeries } from "./series";
 import { fromEvent, toCaps } from "./shortcut";
@@ -89,6 +89,40 @@ describe("草稿合并", () => {
     };
     expect(await save({ name: "我的" })).toMatchObject([{ makeDefault: false }, { name: "我的", sshUser: "sam", makeDefault: false }]);
     expect(await save({ makeDefault: true })).toMatchObject([{ makeDefault: true }, { sshUser: "sam", makeDefault: true }]);
+  });
+  it("保存途中又改了内容时，只留下还没保存的部分", async () => {
+    for (const fresh of [true, false]) {
+      const d = device("a", "A", "usb", 1);
+      const show = (config: typeof d.config) => receiver(() => {}, () => {})({ window: 1, seq: 1, body: { type: "snapshot", snapshot: base({ devices: [{ ...d, config }] }) } });
+      show(d.config);
+      const type = (change: Partial<typeof draft.value>) => {
+        const now = useUi.getState().drafts.a ?? openDraft(d);
+        useUi.getState().setDraft("a", { ...now, value: { ...now.value, ...change } });
+      };
+      const sent: string[] = [];
+      let rev = d.config.rev;
+      let saved = d.config;
+      setBridge({
+        ...demoBridge("wired"),
+        run: async (c) => {
+          if (c.type !== "saveDevice") return;
+          if (c.baseRev !== rev) throw { type: "conflict", current: saved } satisfies CommandError;
+          // 主进程会去掉多余的空格。
+          saved = { ...d.config, rev: ++rev, name: c.draft.name.trim(), sshUser: c.draft.sshUser || null };
+          sent.push(`${c.draft.name}/${c.draft.sshUser}/${c.draft.makeDefault}`);
+          if (sent.length === 1) type({ sshUser: "sam" });
+          if (fresh) show(saved);
+        },
+      });
+      type({ name: "工作室 ", makeDefault: true });
+      expect(await saveDraft("a")).toBeNull();
+      expect(useUi.getState().drafts.a?.value).toMatchObject({ sshUser: "sam", makeDefault: false });
+      expect(await saveDraft("a")).toBeNull();
+      expect(useUi.getState().drafts.a).toBeUndefined();
+      expect(saved).toMatchObject({ name: "工作室", sshUser: "sam" });
+      expect(sent.at(-1)).toMatch(/sam\/false$/);
+      resetLive();
+    }
   });
 });
 

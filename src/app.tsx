@@ -111,13 +111,14 @@ function Window() {
 function Notice({ page }: { page: Page }) {
   const notice = useUi((u) => u.notice);
   const [shown, setShown] = useState(false);
+  // 换页时收起旧提示。放在前面：换页的同时给出的新提示仍要显示。
+  useEffect(() => setShown(false), [page]);
   useEffect(() => {
     if (!notice) return;
     setShown(true);
     const timer = setTimeout(() => setShown(false), notice.bad ? 5_000 : 1_800);
     return () => clearTimeout(timer);
   }, [notice]);
-  useEffect(() => setShown(false), [page]);
   return (
     <div role="status" className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
       {notice && (

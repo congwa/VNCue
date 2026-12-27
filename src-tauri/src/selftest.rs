@@ -72,6 +72,16 @@ async fn menu_titles() -> String {
     rx.await.unwrap_or_default()
 }
 
+/// VNCue 是不是当前应用。
+async fn active() -> bool {
+    let (tx, rx) = oneshot::channel();
+    on_main(move || {
+        let mtm = MainThreadMarker::new().expect("在主线程");
+        let _ = tx.send(NSApplication::sharedApplication(mtm).isActive());
+    });
+    rx.await.unwrap_or_default()
+}
+
 struct Test {
     app: AppHandle,
     windows: Windows,
@@ -287,8 +297,12 @@ impl Test {
         times.sort_unstable();
         let _ = writeln!(self.log, "reopen: median {} ms, max {} ms", times[10], times[19]);
         self.check(&format!("20 轮开关页面正确 {good}/20，窗口最多 {most} 个"), good == 20 && most == 1);
+        let before = active().await;
         let _ = self.window().map(|w| w.close());
         let closed = self.closed().await;
         self.check("全部关闭后没有残留窗口", closed && self.app.webview_windows().is_empty());
+        // 图标还没从程序坞移除，前台应已让出。
+        sleep(Duration::from_millis(500)).await;
+        self.check(&format!("关窗后马上让出前台，关窗前在前台 {before}"), !active().await);
     }
 }

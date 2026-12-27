@@ -4,6 +4,8 @@ use crate::runtime::Handle;
 use crate::terminate::{self, Answer};
 use crate::tray::on_main;
 use crate::{socket, updater};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,10 +87,23 @@ impl State {
         !std::mem::replace(&mut self.docked, true)
     }
 
+    /// 编号为 `instance` 的窗口没有按时打开。返回假表示它已经打开，或已被新的窗口取代。
+    fn fail(&mut self, instance: u64) -> bool {
+        let pending = self.instance == instance && self.phase == Phase::Creating;
+        if pending {
+            self.phase = Phase::None;
+        }
+        pending
+    }
+
+    /// 编号为 `instance` 的窗口关闭后，没有重新打开过。
+    fn idle(&self, instance: u64) -> bool {
+        self.phase == Phase::None && self.instance == instance
+    }
+
     /// 编号为 `instance` 的窗口关闭已有一阵。期间没有重新打开时返回真，表示可以从程序坞移除。
     fn undock(&mut self, instance: u64) -> bool {
-        let idle = self.phase == Phase::None && self.instance == instance;
-        idle && std::mem::take(&mut self.docked)
+        self.idle(instance) && std::mem::take(&mut self.docked)
     }
 }
 
@@ -166,16 +181,14 @@ impl Windows {
 
     /// 前端没有按时就绪：释放残留窗口，由菜单提供重试。
     fn failed(&self, instance: u64) {
-        {
-            let mut s = self.lock();
-            if s.instance != instance || s.phase != Phase::Creating {
-                return;
-            }
-            s.phase = Phase::None;
+        if !self.lock().fail(instance) {
+            return;
         }
         self.handle.facts(|f| f.window_failed = true);
-        if let Some(w) = self.window() {
-            let _ = w.destroy();
+        match self.window() {
+            Some(w) => drop(w.destroy()),
+            // 没有窗口可关，不会再收到关闭的通知；上一个窗口留下的图标由这里移除。
+            None => self.undock_later(instance),
         }
     }
 
@@ -203,6 +216,8 @@ impl Windows {
         if self.lock().dock() {
             let _ = self.app.set_activation_policy(ActivationPolicy::Regular);
         }
+        // 上次关窗时可能隐藏了应用。
+        let _ = self.app.show();
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -262,15 +277,32 @@ impl Windows {
             on_main(move || this.show(target.0, target.1));
         } else {
             let this = self.clone();
-            async_runtime::spawn(async move {
-                tokio::time::sleep(DOCK_LINGER).await;
-                on_main(move || {
-                    if this.lock().undock(instance) {
-                        let _ = this.app.set_activation_policy(ActivationPolicy::Accessory);
-                    }
-                });
-            });
+            // 等窗口完全移除后再看还有没有别的窗口。
+            on_main(move || this.step_back(instance));
+            self.undock_later(instance);
         }
+    }
+
+    /// 把前台还给之前的应用。程序坞里的图标要多留一会儿，不能等到移除时才让出。
+    fn step_back(&self, instance: u64) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let app = NSApplication::sharedApplication(mtm);
+        // 还开着保存面板之类的窗口时不隐藏。
+        if self.lock().idle(instance) && app.isActive() && app.keyWindow().is_none() {
+            app.hide(None);
+        }
+    }
+
+    fn undock_later(&self, instance: u64) {
+        let this = self.clone();
+        async_runtime::spawn(async move {
+            tokio::time::sleep(DOCK_LINGER).await;
+            on_main(move || {
+                if this.lock().undock(instance) {
+                    let _ = this.app.set_activation_policy(ActivationPolicy::Accessory);
+                }
+            });
+        });
     }
 
     pub fn set_theme(&self, appearance: Appearance) {
@@ -282,10 +314,6 @@ impl Windows {
         self.lock().theme = theme;
         let app = self.app.clone();
         on_main(move || app.set_theme(theme));
-    }
-
-    pub fn leaving(&self) -> bool {
-        self.lock().leaving
     }
 
     /// 退出应用。有未保存的编辑时先问用户。
@@ -386,6 +414,19 @@ mod tests {
         assert!(!s.undock(1), "由最后关闭的那个窗口决定");
         assert!(s.undock(2));
         assert!(!s.undock(2) && s.dock());
+    }
+
+    #[test]
+    fn a_window_that_never_opens_still_leaves_the_dock() {
+        // 第一个窗口关闭后马上重新打开，但没有成功。
+        let mut s = State { phase: Phase::Creating, instance: 2, docked: true, ..Default::default() };
+        assert!(!s.fail(1), "旧窗口的计时不影响新窗口");
+        assert!(s.fail(2) && !s.fail(2));
+        assert!(!s.undock(1));
+        assert!(s.undock(2), "由失败的这一次移除图标");
+        // 已经打开的窗口不算失败。
+        let mut s = State { phase: Phase::Open, instance: 3, ..Default::default() };
+        assert!(!s.fail(3) && !s.idle(3));
     }
 
     #[test]

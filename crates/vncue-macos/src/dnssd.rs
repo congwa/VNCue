@@ -29,6 +29,9 @@ const IPV4_AND_IPV6: u32 = 0x3;
 /// 重新查找后，这么久还没再次出现的记录视为已经消失。
 const SWEEP: Duration = Duration::from_secs(3);
 
+/// 请求失败后，过这么久整体重建。
+const RETRY: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(5) };
+
 type BrowseReply = extern "C" fn(Ref, Flags, u32, ErrorCode, *const c_char, *const c_char, *const c_char, *mut c_void);
 type ResolveReply = extern "C" fn(Ref, Flags, u32, ErrorCode, *const c_char, *const c_char, u16, u16, *const u8, *mut c_void);
 type AddrReply = extern "C" fn(Ref, Flags, u32, ErrorCode, *const c_char, *const sockaddr, u32, *mut c_void);
@@ -121,6 +124,9 @@ struct Shared {
     /// 第几轮查找。只有最近一轮负责清理。
     round: AtomicU64,
     sink: Sink,
+    /// 模拟系统的发现服务没有运行。
+    #[cfg(test)]
+    down: std::sync::atomic::AtomicBool,
 }
 
 // 句柄只在串行队列上使用。
@@ -132,7 +138,14 @@ pub struct Discovery(Arc<Shared>);
 impl Discovery {
     pub fn new(sink: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let queue = DispatchQueue::new("app.vncue.dnssd", None);
-        Self(Arc::new(Shared { queue, state: Mutex::default(), round: AtomicU64::new(0), sink: Arc::new(sink) }))
+        Self(Arc::new(Shared {
+            queue,
+            state: Mutex::default(),
+            round: AtomicU64::new(0),
+            sink: Arc::new(sink),
+            #[cfg(test)]
+            down: Default::default(),
+        }))
     }
 
     /// 开始浏览。已有的浏览和主机名监听会重新建立。首次调用会触发系统的本地网络授权。
@@ -183,6 +196,10 @@ impl Shared {
     }
 
     fn start(self: &Arc<Self>, target: Target, call: impl FnOnce(*mut Ref, *mut c_void) -> ErrorCode) -> Result<Op, ErrorCode> {
+        #[cfg(test)]
+        if self.down.load(Ordering::Relaxed) {
+            return Err(-65563);
+        }
         let ctx = Box::into_raw(Box::new(Ctx { shared: self.clone(), target }));
         let mut r: Ref = null_mut();
         let code = call(&mut r, ctx.cast());
@@ -254,7 +271,7 @@ impl Shared {
             return;
         }
         let s = self.clone();
-        let at = DispatchTime::try_from(Duration::from_secs(5)).expect("固定时长");
+        let at = DispatchTime::try_from(RETRY).expect("固定时长");
         let _ = self.queue.after(at, move || {
             let old = {
                 let mut state = s.lock();
@@ -339,7 +356,11 @@ impl Shared {
                 let old = self.lock().hosts.insert(host, HostEntry { _op: Some(op), addrs: BTreeSet::new() });
                 drop(old);
             }
-            Err(code) => self.failed(code),
+            Err(code) => {
+                // 先记下来，重建时才知道还要监听它。
+                self.lock().hosts.entry(host).or_default();
+                self.failed(code)
+            }
         }
     }
 
@@ -493,5 +514,57 @@ pub(crate) unsafe fn to_ip(addr: *const sockaddr) -> Option<IpAddr> {
             Some(Ipv6Addr::from(octets).into())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "vncue-test.local";
+
+    /// 正在监听的主机名和浏览的数量。
+    fn active(d: &Discovery) -> (bool, usize) {
+        let state = d.0.lock();
+        (state.hosts.get(HOST).is_some_and(|h| h._op.is_some()), state.browsers.len())
+    }
+
+    fn recovers(d: &Discovery) -> bool {
+        (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            active(d) == (true, Service::ALL.len())
+        })
+    }
+
+    #[test]
+    fn hosts_are_watched_again_after_the_service_comes_back() {
+        // 第一次监听就失败，故障持续到几次重试之后。
+        let d = Discovery::new(|_| {});
+        d.0.down.store(true, Ordering::Relaxed);
+        d.watch_host(HOST.into());
+        std::thread::sleep(RETRY * 4);
+        assert_eq!(active(&d), (false, 0));
+        d.0.down.store(false, Ordering::Relaxed);
+        assert!(recovers(&d), "首次失败的主机名要重新监听");
+
+        // 已经在监听，之后发生同样的故障。
+        d.0.down.store(true, Ordering::Relaxed);
+        let s = d.0.clone();
+        d.0.queue.exec_sync(move || s.failed(-65563));
+        std::thread::sleep(RETRY * 4);
+        assert_eq!(active(&d), (false, 0));
+        d.0.down.store(false, Ordering::Relaxed);
+        assert!(recovers(&d), "故障较久时也要重新监听");
+
+        // 故障期间不再需要的，恢复后不再监听。
+        d.0.down.store(true, Ordering::Relaxed);
+        let s = d.0.clone();
+        d.0.queue.exec_sync(move || s.failed(-65563));
+        d.unwatch_host(HOST.into());
+        std::thread::sleep(RETRY * 2);
+        d.0.down.store(false, Ordering::Relaxed);
+        std::thread::sleep(RETRY * 4);
+        assert_eq!(active(&d), (false, Service::ALL.len()));
+        d.stop();
     }
 }
