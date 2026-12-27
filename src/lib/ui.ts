@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { asCommandError, bridge } from "./bridge";
-import type { Command, CommandError, Device, DeviceDraft, DeviceView, Page, Service, Snapshot } from "./contract";
+import type { Command, CommandError, Device, DeviceDraft, DeviceView, InvalidInput, Page, Service, Snapshot } from "./contract";
 
 export type Sub = "more" | "advanced" | "details" | "done" | null;
 
@@ -10,6 +10,8 @@ export type Draft = {
   value: DeviceDraft;
   /** 端口按文本保留，允许输入到一半。 */
   port: string;
+  /** 上次保存时没通过的字段，改动后清除。 */
+  bad?: InvalidInput;
 };
 
 type Notice = { id: number; text: string; bad: boolean };

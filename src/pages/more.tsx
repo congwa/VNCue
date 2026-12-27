@@ -23,7 +23,6 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
   const saved = useUi((u) => u.drafts[id]);
   const draft = saved ?? openDraft(d);
   const dirty = isDirty(draft);
-  const [bad, setBad] = useState<InvalidInput | null>(null);
   const [failed, setFailed] = useState("");
   const [trust, setTrust] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -31,17 +30,15 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
   useEffect(() => () => onRoutesOpen(false), [onRoutesOpen]);
 
   const edit = (change: Partial<DeviceDraft>, port = draft.port) => {
-    setBad(null);
     setFailed("");
-    const next = { ...draft, value: { ...draft.value, ...change }, port };
+    const next = { ...draft, value: { ...draft.value, ...change }, port, bad: undefined };
     setDraft(id, isDirty(next) ? next : null);
   };
   const save = async () => {
     const error = await saveDraft(id);
-    if (error?.type === "invalid") setBad(error.field);
-    else if (error && error.type !== "conflict") setFailed(errorText(lang, error));
+    if (error && error.type !== "invalid" && error.type !== "conflict") setFailed(errorText(lang, error));
   };
-  const field = (name: InvalidInput) => (bad === name ? errorText(lang, { type: "invalid", field: name }) : undefined);
+  const field = (name: InvalidInput) => (draft.bad === name ? errorText(lang, { type: "invalid", field: name }) : undefined);
   const v = draft.value;
 
   return (
@@ -106,7 +103,7 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
           )}
           {dirty && (
             <>
-              <Button variant="secondary" onClick={() => { setBad(null); setDraft(id, null); }}>
+              <Button variant="secondary" onClick={() => setDraft(id, null)}>
                 {t.discard}
               </Button>
               <Button type="submit">{t.save}</Button>
