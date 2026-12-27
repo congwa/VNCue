@@ -59,6 +59,8 @@ async fn holds_key(host: &str, port: &str, key: &str) -> bool {
     let Some(file) = KnownHosts::write(key) else { return false };
     let output = Command::new("/usr/bin/ssh")
         .args(["-F", "/dev/null", "-T", "-p", port])
+        // 对方断开时写的理由、协商失败时报的算法名都会进入普通日志，内容由对方决定。只留 ssh 自己的致命错误。
+        .args(["-o", "LogLevel=FATAL"])
         .args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null"])
         .args(["-o", "PreferredAuthentications=none", "-o", "PubkeyAuthentication=no", "-o", "ConnectTimeout=3"])
         .args(["-o", &format!("HostKeyAlias={ALIAS}"), "-o", &format!("HostKeyAlgorithms={algorithms}")])
@@ -70,8 +72,14 @@ async fn holds_key(host: &str, port: &str, key: &str) -> bool {
         .stdout(Stdio::null())
         .kill_on_drop(true)
         .output();
-    // 走到认证这一步说明密钥交换的签名已经通过。
-    matches!(timeout(LIMIT, output).await, Ok(Ok(out)) if String::from_utf8_lossy(&out.stderr).contains("Permission denied"))
+    matches!(timeout(LIMIT, output).await, Ok(Ok(out)) if reached_login(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// 走到登录被拒绝这一步，说明密钥交换的签名已经通过。整行都要是 ssh 自己的格式。
+fn reached_login(stderr: &str) -> bool {
+    let mut lines = stderr.lines().filter(|l| !l.trim().is_empty());
+    let refused = |l: &str| l.strip_prefix(ALIAS).is_some_and(|l| l.starts_with('@') && l.contains(": Permission denied ("));
+    lines.next().is_some_and(refused) && lines.next().is_none()
 }
 
 /// 只供这一次核实使用的临时文件，用完即删。
@@ -128,5 +136,101 @@ mod tests {
         let text = "# host:22 SSH-2.0\n10.0.0.2 ssh-rsa AAAAB3\n10.0.0.2 ssh-ed25519 AAAAC3\n";
         assert_eq!(preferred_key(text).as_deref(), Some("ssh-ed25519 AAAAC3"));
         assert_eq!(preferred_key("# nothing\n"), None);
+    }
+
+    #[test]
+    fn only_the_whole_refusal_from_ssh_counts() {
+        assert!(reached_login("vncue-check@10.0.0.2: Permission denied (publickey,password).\r\n"));
+        for forged in [
+            "",
+            "Permission denied",
+            "Received disconnect from 10.0.0.2 port 22:2: vncue-check@10.0.0.2: Permission denied (publickey).",
+            "Received disconnect from 10.0.0.2 port 22:2: x\nvncue-check@10.0.0.2: Permission denied (publickey).",
+        ] {
+            assert!(!reached_login(forged), "{forged}");
+        }
+    }
+
+    /// 临时密钥，返回目录和公钥。
+    fn new_key(name: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("vncue-key-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+            .arg(dir.join("key"))
+            .status();
+        assert!(made.unwrap().success());
+        let text = std::fs::read_to_string(dir.join("key.pub")).unwrap();
+        let key = text.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        (dir, key)
+    }
+
+    #[tokio::test]
+    async fn accepts_a_server_that_holds_the_key() {
+        let (dir, key) = new_key("real");
+        // 先占一个空闲端口再让给 sshd。
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut server = std::process::Command::new("/usr/sbin/sshd")
+            .args(["-D", "-f", "/dev/null", "-o", "ListenAddress=127.0.0.1", "-o", "PidFile=none", "-p", &port.to_string(), "-h"])
+            .arg(dir.join("key"))
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let right = holds_key("127.0.0.1", &port.to_string(), &key).await;
+        let (other, wrong_key) = new_key("other");
+        let wrong = holds_key("127.0.0.1", &port.to_string(), &wrong_key).await;
+        server.kill().unwrap();
+        server.wait().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+        assert!(right, "真正持有私钥的服务要能通过");
+        assert!(!wrong, "出示别的公钥不能通过");
+    }
+
+    /// 没有私钥的服务：密钥交换之前就断开，把 ssh 的话写进断开理由或算法名里。
+    #[tokio::test]
+    async fn rejects_a_server_that_only_imitates_the_refusal() {
+        use std::io::{BufRead, BufReader, Write};
+        let line = "vncue-check@127.0.0.1: Permission denied (publickey,password).";
+        let text = |s: &str| [&(s.len() as u32).to_be_bytes()[..], s.as_bytes()].concat();
+        let packet = |body: Vec<u8>| {
+            let pad = 16 - (body.len() + 5) % 8;
+            [&((body.len() + pad + 1) as u32).to_be_bytes()[..], &[pad as u8], &body, &vec![0; pad]].concat()
+        };
+        let disconnect = |reason: &str| packet([vec![1, 0, 0, 0, 2], text(reason), text("")].concat());
+        let offer = |kex: &str| {
+            let lists = [kex, line, "aes128-ctr", "aes128-ctr", "hmac-sha2-256", "hmac-sha2-256", "none", "none", "", ""];
+            packet([vec![20], vec![7; 16], lists.iter().flat_map(|l| text(l)).collect(), vec![0; 5]].concat())
+        };
+        let (dir, key) = new_key("fake");
+        for answer in [
+            disconnect("Permission denied"),
+            disconnect(line),
+            disconnect(&format!("x\r\n{line}")),
+            offer("curve25519-sha256"),
+            offer(line),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port().to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.write_all(b"SSH-2.0-OpenSSH_9.9\r\n").unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                reader.read_line(&mut String::new()).unwrap();
+                stream.write_all(&answer).unwrap();
+                // 等对方先断开。
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            });
+            assert!(!holds_key("127.0.0.1", &port, &key).await);
+            server.join().unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

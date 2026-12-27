@@ -72,6 +72,8 @@ With the npm version, `vncue` is ready to use. Otherwise, install it in Settings
 | `vncue screen --wired` | Use wired connections only |
 | `vncue ssh --address` | Print the address without connecting |
 
+When two Macs share a name, the host name is added, for example `Studio (mac-mini.local)`. You can also use the host name directly: `vncue screen mac-mini.local`.
+
 Exit codes: 0 success, 1 failure, 2 wrong usage or a name that matches several Macs, 3 VNCue did not respond. 0 means the request was handed to the system app, not that you are logged in.
 
 ## Update

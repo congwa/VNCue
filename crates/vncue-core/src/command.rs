@@ -151,6 +151,13 @@ pub enum Command {
     Quit,
 }
 
+impl Command {
+    /// 会打开屏幕共享。执行前要先看一眼现有的会话：定时查看有间隔，用户可能刚关掉窗口，也可能刚自己打开。
+    pub fn opens_screen(&self) -> bool {
+        matches!(self, Command::ConnectDefault | Command::Connect { service: Service::Screen, .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]

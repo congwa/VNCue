@@ -185,6 +185,11 @@ impl Windows {
         }
     }
 
+    /// 用户切回了管理窗口。
+    pub fn focused(&self) {
+        self.handle.focused();
+    }
+
     pub fn destroyed(&self) {
         let (instance, reopen, target) = {
             let mut s = self.lock();

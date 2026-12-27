@@ -23,7 +23,7 @@ pub async fn serve(path: PathBuf, handle: Handle) -> std::io::Result<()> {
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = next(|| listener.accept()).await;
         if !same_user(&stream) {
             continue;
         }
@@ -31,6 +31,19 @@ pub async fn serve(path: PathBuf, handle: Handle) -> std::io::Result<()> {
         tokio::spawn(async move {
             let _ = answer(stream, handle).await;
         });
+    }
+}
+
+/// 等下一个连接。出错多半是暂时的，例如描述符用完，稍后再接着等。
+async fn next<T, F: Future<Output = std::io::Result<T>>>(mut accept: impl FnMut() -> F) -> T {
+    let mut pause = Duration::from_millis(50);
+    loop {
+        match accept().await {
+            Ok(got) => return got,
+            Err(error) => tracing::warn!(%error, "命令行入口暂时不可用"),
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(5));
     }
 }
 
@@ -57,6 +70,23 @@ async fn answer(mut stream: UnixStream, handle: Handle) -> std::io::Result<()> {
     writer.write_all(text.as_bytes()).await
 }
 
+/// 版本不同时不能假定对方认识语言字段，所以中英文都写上。
 fn protocol_error() -> Reply {
-    Reply::Error { code: ErrorCode::Protocol, message: "VNCue 与命令行的版本不一致，请重新安装命令行。".into() }
+    let message = "The vncue command doesn’t match this version of VNCue. Reinstall it. / VNCue 与命令行的版本不一致，请重新安装命令行。";
+    Reply::Error { code: ErrorCode::Protocol, message: message.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_accepting_after_an_error() {
+        let mut calls = 0;
+        let got = next(|| {
+            calls += 1;
+            std::future::ready(if calls < 3 { Err(std::io::ErrorKind::ConnectionAborted.into()) } else { Ok(calls) })
+        });
+        assert_eq!(got.await, 3);
+    }
 }
