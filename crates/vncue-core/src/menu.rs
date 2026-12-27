@@ -235,7 +235,7 @@ pub fn build(s: &Snapshot) -> Vec<Entry> {
 fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
     let lang = s.facts.lang;
     let id = &d.config.id;
-    let title = Item::new(d.config.name.clone(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
+    let title = Item::new(d.label(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
     let mut out = vec![Entry::Title(title), Entry::Item(primary_item(s, d))];
     out.extend(secondary_item(s, d).map(Entry::Item));
     out.extend(window_retry(s));
@@ -262,7 +262,7 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
     let lang = s.facts.lang;
     let reachable = |d: &DeviceView| d.glyph != Glyph::Offline || matches!(d.primary, Primary::OpenWhenWired { .. });
     let row = |d: &DeviceView| {
-        let mut item = Item::new(d.config.name.clone(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
+        let mut item = Item::new(d.label(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
         if reachable(d) {
             item.command = d.action.clone();
         }
@@ -279,7 +279,7 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
     out.extend(window_retry(s));
     let service = |label: T, symbol, service| {
         let rows = devices.iter().map(|d| {
-            let mut item = Item::new(d.config.name.clone(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
+            let mut item = Item::new(d.label(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
             if d.services.contains(&service) {
                 item = item.run(Command::Connect { device: d.config.id.clone(), service, via: Via::Best });
             }
@@ -303,7 +303,7 @@ pub fn tooltip(s: &Snapshot) -> String {
         return format!("VNCue，{}", lang.t(T::NeedsAccess));
     }
     match s.devices.iter().find(|d| d.is_default) {
-        Some(d) => format!("VNCue，{}，{}", d.config.name, status_text(lang, d)),
+        Some(d) => format!("VNCue，{}，{}", d.label(), status_text(lang, d)),
         None => "VNCue".into(),
     }
 }

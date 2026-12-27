@@ -72,7 +72,7 @@
 | `vncue screen --wired` | 只用有线 |
 | `vncue ssh --address` | 只显示地址，不连接 |
 
-两台 Mac 同名时，名称后面会带上主机名，例如 `书房 (mac-mini.local)`。也可以直接用主机名：`vncue screen mac-mini.local`。
+两台 Mac 同名时，命令行和菜单里的名称后面会带上主机名，例如 `书房 (mac-mini.local)`。也可以直接用主机名：`vncue screen mac-mini.local`。
 
 退出码：0 成功，1 失败，2 用法不对或名称匹配到多台，3 VNCue 没有响应。0 表示已经交给系统应用，不代表已登录。
 

@@ -153,6 +153,8 @@ pub struct ServiceFailure {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceView {
     pub config: Device,
+    /// 有同名设备时，用来区分的主机名。
+    pub alias: Option<String>,
     pub is_default: bool,
     /// 实际生效的线路设置（设备自己的，或默认线路）。
     pub policy: RoutePolicy,
@@ -180,6 +182,18 @@ pub struct DeviceView {
     /// 屏幕共享的三条线路，供菜单和设备页使用。
     pub routes: Vec<RouteView>,
     pub reason: Reason,
+}
+
+impl DeviceView {
+    /// 菜单和命令行里怎么称呼它。
+    pub fn label(&self) -> String {
+        labeled(&self.config.name, self.alias.as_deref())
+    }
+}
+
+/// 写成“名称 (主机名)”。
+pub fn labeled(name: &str, alias: Option<&str>) -> String {
+    alias.map_or_else(|| name.to_owned(), |a| format!("{name} ({a})"))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

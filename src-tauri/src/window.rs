@@ -36,7 +36,32 @@ struct State {
     dirty: bool,
     reopen: bool,
     leaving: bool,
+    /// 这次退出是为了安装更新并重新打开。
+    relaunch: bool,
     theme: Option<Theme>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Leave {
+    Already,
+    /// 有未保存的编辑，先问用户。
+    Ask,
+    Go,
+}
+
+impl State {
+    /// 要求退出。用户可能在询问时取消，所以每次都以最近一次的意图为准。
+    fn leave(&mut self, relaunch: bool) -> Leave {
+        if self.leaving {
+            return Leave::Already;
+        }
+        self.relaunch = relaunch;
+        if self.dirty && self.phase == Phase::Open {
+            return Leave::Ask;
+        }
+        self.leaving = true;
+        Leave::Go
+    }
 }
 
 #[derive(Clone)]
@@ -177,7 +202,8 @@ impl Windows {
     pub fn close(&self, quit: bool) {
         self.set_dirty(false);
         if quit {
-            return self.quit();
+            let relaunch = self.lock().relaunch;
+            return self.leave(relaunch);
         }
         self.lock().phase = Phase::Closing;
         if let Some(w) = self.window() {
@@ -226,26 +252,56 @@ impl Windows {
 
     /// 退出应用。有未保存的编辑时先问用户。
     pub fn quit(&self) {
-        {
-            let mut s = self.lock();
-            if s.leaving {
-                return;
-            }
-            if s.dirty && s.phase == Phase::Open {
-                drop(s);
+        self.leave(false);
+    }
+
+    /// 安装更新后重新打开。
+    pub fn relaunch(&self) {
+        self.leave(true);
+    }
+
+    fn leave(&self, relaunch: bool) {
+        let next = self.lock().leave(relaunch);
+        match next {
+            Leave::Already => return,
+            Leave::Ask => {
                 self.handle.push(PushBody::AskClose { quit: true });
                 let this = self.clone();
                 on_main(move || this.focus());
                 return;
             }
-            s.leaving = true;
+            Leave::Go => {}
         }
         let this = self.clone();
         async_runtime::spawn(async move {
             this.handle.stop().await;
             let _ = std::fs::remove_file(socket::path(&this.dir));
-            let restart = updater::finish(&this.app);
+            let restart = updater::finish(&this.app, relaunch);
             on_main(move || if restart { this.app.restart() } else { this.app.exit(0) });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canceled_relaunch_does_not_affect_the_next_quit() {
+        let mut s = State { phase: Phase::Open, dirty: true, ..Default::default() };
+        // 点了“重新打开”，询问是否保存时取消，之后正常退出。
+        assert_eq!((s.leave(true), s.relaunch), (Leave::Ask, true));
+        assert_eq!((s.leave(false), s.relaunch), (Leave::Ask, false));
+        s.dirty = false;
+        assert_eq!((s.leave(false), s.relaunch), (Leave::Go, false));
+        assert_eq!(s.leave(true), Leave::Already);
+        assert!(!s.relaunch, "已经在退出时不再改变");
+
+        // 处理完未保存的编辑后，按原来的意图继续。
+        let mut s = State { phase: Phase::Open, dirty: true, ..Default::default() };
+        s.leave(true);
+        s.dirty = false;
+        let relaunch = s.relaunch;
+        assert_eq!((s.leave(relaunch), s.relaunch), (Leave::Go, true));
     }
 }

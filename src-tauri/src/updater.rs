@@ -29,7 +29,8 @@ struct Inner {
     /// 已通过签名校验、等待安装的内容。
     ready: Option<(Update, Vec<u8>)>,
     task: Option<async_runtime::JoinHandle<()>>,
-    chosen: Option<bool>,
+    /// 用户选了退出时安装。
+    on_quit: bool,
 }
 
 fn with<T>(app: &AppHandle, f: impl FnOnce(&mut Inner) -> T) -> T {
@@ -99,25 +100,24 @@ pub fn cancel(app: &AppHandle, handle: &Handle) {
             task.abort();
         }
         i.ready = None;
-        i.chosen = None;
+        i.on_quit = false;
     });
     report(handle, initial());
 }
 
-/// 记下用户的选择：现在重新打开，或退出时安装。
-pub fn choose(app: &AppHandle, now: bool) -> bool {
-    with(app, |i| {
-        if i.ready.is_some() {
-            i.chosen = Some(now);
-        }
-        i.ready.is_some()
-    })
+pub fn ready(app: &AppHandle) -> bool {
+    with(app, |i| i.ready.is_some())
 }
 
-/// 退出前安装已确认的更新。返回真表示需要重新打开。
-pub fn finish(app: &AppHandle) -> bool {
-    let (ready, chosen) = with(app, |i| (i.ready.take(), i.chosen));
-    let (Some((update, bytes)), Some(now)) = (ready, chosen) else { return false };
+/// 用户选了退出时安装。
+pub fn install_on_quit(app: &AppHandle) {
+    with(app, |i| i.on_quit = i.ready.is_some());
+}
+
+/// 退出前安装已确认的更新。`relaunch` 表示这次退出就是为了更新，返回真表示需要重新打开。
+pub fn finish(app: &AppHandle, relaunch: bool) -> bool {
+    let (ready, on_quit) = with(app, |i| (i.ready.take(), i.on_quit));
+    let Some((update, bytes)) = ready.filter(|_| relaunch || on_quit) else { return false };
     // 安装失败时插件会恢复原来的版本。
-    update.install(bytes).inspect_err(|error| tracing::warn!(%error, "更新没有安装")).is_ok() && now
+    update.install(bytes).inspect_err(|error| tracing::warn!(%error, "更新没有安装")).is_ok() && relaunch
 }

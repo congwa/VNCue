@@ -63,6 +63,7 @@ export function DevicePage({ d }: { d: DeviceView }) {
       <Hero glyph={d.glyph} link={d.link} caption={caption} icon={d.config.icon} />
       <h1 className="text-center text-2xl leading-8 font-semibold" data-selectable>
         {d.config.name}
+        {d.alias && <span className="block text-xs leading-5 font-normal text-muted-foreground">{d.alias}</span>}
       </h1>
       <div className="flex flex-col items-center gap-1.5 pt-1.5">
         <Button size="lg" variant={armed ? "secondary" : "default"} disabled={!d.action} onClick={() => void run(d.action)}>

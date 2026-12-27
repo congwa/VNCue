@@ -1,6 +1,9 @@
 import type { DeviceView, Lang, Primary, Secondary } from "./contract";
 import { continueOnText, texts, useNowText, useOnceText } from "./i18n";
 
+/** 只写成一句话时用的称呼。有同名设备时带上主机名，与菜单一致。 */
+export const labelOf = (d: DeviceView) => (d.alias ? `${d.config.name} (${d.alias})` : d.config.name);
+
 export function primaryText(lang: Lang, p: Primary): string {
   const t = texts(lang);
   switch (p.kind) {

@@ -26,6 +26,8 @@ const PLUG_VALID: Millis = 30_000;
 const DROP_GRACE: Millis = 2_000;
 /// 有线会话断开后，这么久以内出现替代线路仍会提醒。
 const DROP_NOTICE: Millis = 60_000;
+/// 断开这么久还没恢复，会话已经不可能续上。
+const DROP_KEEP: Millis = 600_000;
 /// 偏好写入失败后，隔这么久再存一次。
 const RESAVE: Millis = 60_000;
 /// 交给系统应用后，应用还开着时，这么久以内继续留意连接是否建立。
@@ -1090,14 +1092,24 @@ impl Engine {
         }
         let request = self.new_request(source, via, now);
         // 会话还在，线路也合要求时，只把它带到前面。一直没看到连接的会话由 settle_live 按时清除。
-        if let Some(Session::Live { path, lost_at: None, .. }) = self.sessions.get(&key) {
+        if let Some(Session::Live { path, observed, lost_at: None, .. }) = self.sessions.get(&key) {
             let path = path.clone();
             if via == Via::Best || policy.allows(path.link) {
                 self.effects.push(Effect::Activate(service));
                 self.finish(request.id, Ok(path.link));
                 return Ok(Ack::Started(request.id));
             }
-            self.prior.insert(key.clone(), path);
+            // 上一次改用的还在登录，原来的会话也还开着。它合要求就回到它，否则仍以它为准。
+            let old = if *observed { None } else { self.prior.get(&key).cloned() };
+            if let Some(old) = old.clone().filter(|p| policy.allows(p.link)) {
+                self.prior.remove(&key);
+                self.effects.push(Effect::Activate(service));
+                self.finish(request.id, Ok(old.link));
+                self.sessions
+                    .insert(key, Session::Live { path: old, observed: true, since: now, lost_at: None, noted: false, failure: None });
+                return Ok(Ack::Started(request.id));
+            }
+            self.prior.insert(key.clone(), old.unwrap_or(path));
         }
         if let Some(reason) = self.identity_problem(&device, now) {
             self.fail(&key, request, reason, None, now);
@@ -1332,7 +1344,7 @@ impl Engine {
     }
 
     fn name(&self, id: &str) -> String {
-        self.prefs.device(id).map(|d| d.name.clone()).unwrap_or_default()
+        self.prefs.device(id).map(|d| self.prefs.label(d)).unwrap_or_default()
     }
 
     /// 收藏多台时才在通知里写明是哪一台。
@@ -1374,7 +1386,19 @@ impl Engine {
             let is = |p: &Path, s: &Seen| {
                 s.service == p.service && p.addr == s.remote && p.port == s.port && (s.ifindex == 0 || p.ifindex == s.ifindex)
             };
-            let hit = paths.into_iter().filter(|p| seen.iter().any(|s| is(p, s))).min_by_key(|p| p.link.tier());
+            // 刚改用别的线路、还在登录时，原来的会话往往还开着。看到它不能说明新的没有打开。
+            let signing_in = match self.sessions.get(&key) {
+                Some(Session::Live { path, observed: false, lost_at: None, .. }) => {
+                    self.prior.get(&key).filter(|old| *old != path).cloned()
+                }
+                _ => None,
+            };
+            let hit =
+                paths.into_iter().filter(|p| signing_in.as_ref() != Some(p) && seen.iter().any(|s| is(p, s))).min_by_key(|p| p.link.tier());
+            // 登录时用户把原来的关掉了。
+            if signing_in.is_some_and(|old| !seen.iter().any(|s| is(&old, s))) {
+                self.prior.remove(&key);
+            }
             // 想改用别的线路却没成功，原来的会话还在：会话照常显示，原因也再留一阵。
             let failure = match (self.sessions.get(&key), &hit) {
                 (Some(Session::Failed { reason, at, via, .. }), Some(hit)) if !self.via_policy(device, *via).allows(hit.link) => {
@@ -1407,8 +1431,9 @@ impl Engine {
                 }
                 _ => {}
             }
-            // 请求已经有了结果，原来的会话还在不在也看清楚了。
-            if !app_running || self.sessions.get(&key).is_none_or(|s| s.pending().is_none()) {
+            // 请求已经有了结果，新的会话也看到了，就不用再记着原来的。
+            let open = |s: &Session| s.pending().is_some() || matches!(s, Session::Live { observed: false, .. });
+            if !app_running || !self.sessions.get(&key).is_some_and(open) {
                 self.prior.remove(&key);
             }
         }
@@ -1740,10 +1765,13 @@ impl Engine {
                         }
                         _ => self.choice(device, key.1, self.via_policy(device, via), &known, now).path.is_some_and(retested),
                     };
+                    // 已经离开那个网络，再试也没有用，如实显示离线。
+                    let away = !self.paths(device, key.1).iter().any(|p| self.via_policy(device, via).allows(p.link));
                     // 终端和文件夹，还有只用一次的线路，失败只作一时的提示。
                     let old = now >= until
                         && (key.1 != Service::Screen
                             || matches!(via, Via::Once(_))
+                            || away && reason != FailReason::WireTimeout
                             || self.choice(device, key.1, self.policy(device), &[], now).path.is_some());
                     if now < until {
                         self.arm(until);
@@ -1761,13 +1789,13 @@ impl Engine {
     fn settle_live(&mut self, now: Millis) {
         // 交接后一直没看到连接，多半是用户取消了登录。菜单、连接和自动打开都以会话是否还在为准。
         let mut expires = None;
-        self.sessions.retain(|_, s| match s {
-            Session::Live { observed: false, since, .. } => {
-                let until = *since + HANDOFF_LIMIT;
-                expires = expires.into_iter().chain((now < until).then_some(until)).min();
-                now < until
-            }
-            _ => true,
+        self.sessions.retain(|_, s| {
+            let Session::Live { observed, since, lost_at, .. } = s else { return true };
+            let handed = (!*observed).then_some(*since + HANDOFF_LIMIT);
+            let lost = lost_at.map(|at| at + DROP_KEEP);
+            let Some(until) = handed.into_iter().chain(lost).min() else { return true };
+            expires = expires.into_iter().chain((now < until).then_some(until)).min();
+            now < until
         });
         for session in self.sessions.values_mut() {
             if let Session::Live { path, failure, .. } = session
@@ -1903,7 +1931,7 @@ impl Engine {
                     let lang = self.facts.lang;
                     let notice = Notice {
                         id: format!("fail-{}", device.id),
-                        title: lang.needs_attention(&device.name),
+                        title: lang.needs_attention(&self.name(&device.id)),
                         button: lang.t(T::View).into(),
                         command: Command::OpenWindow { page: Page::Device, device: Some(device.id.clone()) },
                     };
@@ -2368,6 +2396,7 @@ impl Engine {
             auto_open_needs_trust: device.auto_open && device.ssh_fingerprint.is_none(),
             routes,
             reason,
+            alias: self.prefs.alias(device),
             config: device.clone(),
         }
     }

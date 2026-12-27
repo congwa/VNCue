@@ -211,6 +211,28 @@ describe("多台设备", () => {
     expect(within(card).getByText(failureText("zh", "files", "silent"))).toBeTruthy();
   });
 
+  it("同名的设备都写出主机名", async () => {
+    const hosts = ["mac-a.local", "mac-b.local"];
+    const { user, fake } = await open("many", (b) =>
+      b.update((s) => ({
+        ...s,
+        devices: s.devices.map((d, i) => (i < 2 ? { ...d, alias: hosts[i]!, config: { ...d.config, name: "Mac mini" } } : d)),
+        nearby: [{ ...s.nearby[0]!, name: "mac mini", host: "mac-c.local" }],
+      })),
+    );
+    for (const host of hosts) {
+      expect(screen.getByRole("article", { name: `Mac mini (${host})` })).toBeTruthy();
+      expect(within(screen.getByRole("navigation")).getByText(host)).toBeTruthy();
+    }
+    // 附近的那台也同名，添加前就能看出是哪一台。
+    await user.click(within(screen.getByRole("navigation")).getByRole("button", { name: /mac-c\.local/ }));
+    expect(fake.sent.at(-1)).toMatchObject({ type: "addDevices", hosts: ["mac-c.local"] });
+    // 诊断页切换设备时也一样。
+    await user.click(button("诊断"));
+    await user.click(await screen.findByRole("button", { name: /切换设备.*mac-a\.local/ }));
+    expect(await screen.findByRole("menuitemradio", { name: /mac-b\.local/ })).toBeTruthy();
+  });
+
   it("卡片可直接打开，使用中的排在各自的卡片上", async () => {
     const { user, fake } = await open("many");
     const card = screen.getByRole("article", { name: "Mac Studio" });
