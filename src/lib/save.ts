@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import type { CommandError, DeviceDraft } from "./contract";
-import { getSnapshot } from "./live";
 import { type Field, merge, run, toDraft, useUi } from "./ui";
 
 type Conflict = { device: string; fields: Field[]; current: DeviceDraft; rev: number; done: (error: CommandError | null) => void };
@@ -22,8 +21,7 @@ export async function saveDraft(id: string): Promise<CommandError | null> {
       return null;
     }
     if (error.type !== "conflict") return error;
-    const isDefault = getSnapshot()?.defaultDevice === id;
-    const current = toDraft(error.current, isDefault);
+    const current = toDraft(error.current);
     const { value, conflicts } = merge(draft, current);
     const rebased = { base: current, rev: error.current.rev, value, port: value.sshPort?.toString() ?? "" };
     if (conflicts.length === 0) {

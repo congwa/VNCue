@@ -602,7 +602,7 @@ impl Engine {
                     return Err(CommandError::Conflict { current: Box::new(current) });
                 }
                 self.edit(&device, |d| draft.apply(d))?;
-                if draft.is_default && self.prefs.default_device.as_deref() != Some(&device) {
+                if draft.make_default {
                     self.set_default(&device)?;
                 }
             }

@@ -278,7 +278,7 @@ export function UnsavedDialog() {
 }
 
 function fieldName(t: Texts, f: Field): string {
-  return { name: t.name, route: t.route, isDefault: t.setDefault, sshUser: t.sshUser, sshPort: t.sshPort, share: t.share, tailnet: t.tailscale }[f];
+  return { name: t.name, route: t.route, sshUser: t.sshUser, sshPort: t.sshPort, share: t.share, tailnet: t.tailscale }[f];
 }
 
 export function ConflictDialog() {
@@ -293,7 +293,6 @@ export function ConflictDialog() {
   if (!conflict || !draft) return null;
   const show = (v: DeviceDraft, f: Field): string => {
     if (f === "route") return v.route ? policyName(lang, v.route) : t.followDefault;
-    if (f === "isDefault") return v.isDefault ? "✓" : "–";
     if (f === "tailnet") return v.tailnet ? (v.tailnet.kind === "node" ? v.tailnet.name : v.tailnet.address) : t.notLinked;
     return String(v[f] ?? "") || t.empty;
   };

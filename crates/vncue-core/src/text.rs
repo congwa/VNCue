@@ -72,8 +72,19 @@ texts! {
     CliNoApp: "VNCue 没有响应。", "VNCue is not responding.";
     CliMissing: "VNCue 里缺少命令行程序，请重新安装 VNCue。", "The command line tool is missing. Reinstall VNCue.";
     LocalNetwork: "本地网络", "Local Network";
+    About: "关于 VNCue", "About VNCue";
+    Hide: "隐藏 VNCue", "Hide VNCue";
+    HideOthers: "隐藏其他", "Hide Others";
     Edit: "编辑", "Edit";
+    Undo: "撤销", "Undo";
+    Redo: "重做", "Redo";
+    Cut: "剪切", "Cut";
+    Copy: "拷贝", "Copy";
+    Paste: "粘贴", "Paste";
+    SelectAll: "全选", "Select All";
     Window: "窗口", "Window";
+    Minimize: "最小化", "Minimize";
+    CloseWindow: "关闭窗口", "Close Window";
 }
 
 impl Lang {
