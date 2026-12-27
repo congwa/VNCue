@@ -46,7 +46,7 @@ The fingerprint confirms that a new address still belongs to the same Mac.
 2. Click Copy Command and run it in Terminal **on the other Mac itself**.
 3. Click It Matches only if everything after SHA256 is identical.
 
-If the fingerprint changes later, VNCue stops connecting and tells you. It never replaces a saved fingerprint by itself. The Mac's page shows the saved fingerprint and the one seen later, even after VNCue restarts. Click Verify Fingerprint… and follow the steps above to connect again. If that Mac was not replaced or reinstalled, don't confirm it yet. If the route that showed the new fingerprint is gone, VNCue reads it over another route and says so.
+If the fingerprint changes later, VNCue stops connecting and tells you. It never replaces a saved fingerprint by itself. The Mac's page shows the saved fingerprint and the one seen later, even after VNCue restarts. Click Verify Fingerprint… and follow the steps above to connect again. If that Mac was not replaced or reinstalled, don't confirm it yet. If the route that showed the new fingerprint is gone, VNCue reads it over another route and says so. If that Mac was also renamed, VNCue first asks which Mac it is.
 
 ## Tailscale
 

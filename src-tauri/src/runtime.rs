@@ -128,7 +128,6 @@ struct Runtime {
     /// 同一个请求可能有几个终端在等。
     requests: HashMap<u64, Vec<(String, Service, oneshot::Sender<Reply>)>>,
     probes: Arc<Semaphore>,
-    seen_running: bool,
 }
 
 /// 状态机的时间。用单调时钟，改系统时间不影响等待和检测。
@@ -202,7 +201,6 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         waiting: vec![],
         requests: HashMap::new(),
         probes: Arc::new(Semaphore::new(MAX_PROBES)),
-        seen_running: false,
     };
     rt.windows.set_theme(settings.appearance);
     // 首次读取的接口和锁屏状态是起点，不算插线。
@@ -268,7 +266,12 @@ impl Runtime {
                     Event::MenuOpen { open: true } => self.observe(),
                     _ => {}
                 }
+                let changed = matches!(event, Event::Ifaces { .. } | Event::Woke);
                 self.engine.handle(event, now());
+                // 插拔后马上看一眼会话还在不在，不等下一次定时查看。
+                if changed && self.engine.wants_observation(now()) {
+                    self.observe();
+                }
             }
             Msg::Command(source, command, reply) => {
                 let result = self.command(source, command);
@@ -314,10 +317,7 @@ impl Runtime {
 
     fn observe(&mut self) {
         let (seen, app_running) = sessions::observe();
-        if app_running || self.seen_running {
-            self.engine.handle(Event::Sessions { seen, app_running }, now());
-        }
-        self.seen_running = app_running;
+        self.engine.handle(Event::Sessions { seen, app_running }, now());
     }
 
     /// 涉及系统登记的设置先向系统登记，成功后再保存，保存失败则撤回。

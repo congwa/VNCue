@@ -26,6 +26,8 @@ const PLUG_VALID: Millis = 30_000;
 const DROP_GRACE: Millis = 2_000;
 /// 有线会话断开后，这么久以内出现替代线路仍会提醒。
 const DROP_NOTICE: Millis = 60_000;
+/// 偏好写入失败后，隔这么久再存一次。
+const RESAVE: Millis = 60_000;
 /// 交给系统应用后，应用还开着时，这么久以内继续留意连接是否建立。
 const LOGIN_WATCH: Millis = 600_000;
 /// 交接后一直没看到连接，过了这段时间就当作没有会话。要留够输入密码的时间。
@@ -49,6 +51,8 @@ const BACKGROUND: Millis = 600_000;
 const RETRY_DOWN: Millis = 30_000;
 /// 对方明确拒绝时，很快再测也不会改变结论。
 const RETRY_REFUSED: Millis = 120_000;
+/// 刚插上线、还没有结论时，对方可能晚一点才回应。
+const RETRY_PLUGGED: Millis = 2_000;
 /// 屏幕共享没有回应时，最长多久再测一次。
 const RETRY_ASLEEP: Millis = 120_000;
 /// 插线后在同一个地址上最多读取几次指纹，每次失败后等待更久。
@@ -199,6 +203,8 @@ enum Session {
         since: Millis,
         lost_at: Option<Millis>,
         noted: bool,
+        /// 想改用别的线路但没成功，原来的会话还在。原因只显示一阵。
+        failure: Option<(FailReason, Millis)>,
     },
     Failed {
         reason: FailReason,
@@ -254,6 +260,8 @@ struct Plug {
     done: HashSet<DeviceId>,
     /// 已经提醒过，但条件具备时仍可自动打开。
     told: HashSet<DeviceId>,
+    /// 插线后查看过系统应用的会话。
+    looked: bool,
     scans: HashMap<DeviceId, Scan>,
 }
 
@@ -325,6 +333,8 @@ pub struct Engine {
     trusted: HashSet<(DeviceId, Spot)>,
     /// 指纹与保存的不同的设备，同时存入偏好。
     mismatched: HashMap<DeviceId, Mismatch>,
+    /// 指纹变化没能写入偏好时，最早何时再试。
+    resave_at: Millis,
     scanning: HashSet<(DeviceId, Spot)>,
     fingerprint: Option<FingerprintView>,
     tailnet: TailnetState,
@@ -384,6 +394,7 @@ impl Engine {
             rejected: HashSet::new(),
             trusted: HashSet::new(),
             mismatched,
+            resave_at: 0,
             scanning: HashSet::new(),
             fingerprint: None,
             tailnet: TailnetState::NotInstalled,
@@ -607,8 +618,8 @@ impl Engine {
                 self.forget(&device);
             }
             Command::ConfirmIdentity { device, host } => {
-                // 指纹变化只能靠核对新指纹解除，见 TrustFingerprint。
-                if self.mismatched.contains_key(&device) {
+                // 指纹变化只能靠核对新指纹解除，见 TrustFingerprint。对方改了名时先选好是哪一台，才有地址可以核对。
+                if self.mismatched.contains_key(&device) && self.identity(self.device(&device)?, now).is_empty() {
                     return Err(CommandError::NotAllowed);
                 }
                 let host = handoff::check_host(&host)?;
@@ -857,6 +868,7 @@ impl Engine {
                         genuine: self.started && !woke,
                         done: HashSet::new(),
                         told: HashSet::new(),
+                        looked: false,
                         scans: HashMap::new(),
                     });
                 }
@@ -1003,23 +1015,28 @@ impl Engine {
     fn connect(&mut self, source: Source, id: &str, service: Service, via: Via, now: Millis) -> Result<Ack, CommandError> {
         let device = self.device(id)?.clone();
         let key = (device.id.clone(), service);
-        // 自动打开还没交接时用户自己点了，之后按用户的请求处理：可以换线路，也不再要求核对指纹。
         let policy = self.via_policy(&device, via);
-        if let Some(Session::Verifying { request, path, .. }) = self.sessions.get_mut(&key)
-            && request.source == Source::Plug
-            && source != Source::Plug
-        {
-            if policy.allows(path.link) {
-                (request.source, request.via) = (source, via);
+        // 同一设备、同一服务进行中的请求合并，快速连点只交接一次。正在用的线路不合要求时另起一个。
+        match self.sessions.get_mut(&key) {
+            Some(Session::Verifying { request, path, .. }) if policy.allows(path.link) => {
+                // 自动打开还没交接时用户自己点了，之后按用户的请求处理：可以换线路，也不再要求核对指纹。
+                if request.source == Source::Plug {
+                    (request.source, request.via) = (source, via);
+                } else if via != Via::Best {
+                    // 指定了线路，失败后也不能改走别的。
+                    request.via = via;
+                }
                 return Ok(Ack::Started(request.id));
             }
-            self.end(&key);
-        }
-        // 同一设备、同一服务进行中的请求合并，快速连点只交接一次。
-        match self.sessions.get(&key) {
-            Some(Session::Verifying { request, .. } | Session::Launching { request, .. }) => return Ok(Ack::Started(request.id)),
+            Some(Session::Launching { request, path, .. }) if policy.allows(path.link) => return Ok(Ack::Started(request.id)),
+            Some(Session::Launching { request, path, .. }) => {
+                // 已经交给系统应用，收不回来。
+                let (id, link) = (request.id, path.link);
+                self.sessions.remove(&key);
+                self.finish(id, Ok(link));
+            }
             Some(Session::Waiting { request, .. }) if request.via == via => return Ok(Ack::Started(request.id)),
-            Some(Session::Waiting { .. }) => self.end(&key),
+            Some(Session::Verifying { .. } | Session::Waiting { .. }) => self.end(&key),
             _ => {}
         }
         let request = self.new_request(source, via, now);
@@ -1122,12 +1139,13 @@ impl Engine {
             return FailReason::ServiceOff;
         }
         match reason {
+            // 已经试过线路，问题在对方，不是没插线。
+            _ if !tried.is_empty() => FailReason::Silent,
             Reason::NeedsWire => FailReason::NeedsWire,
             Reason::ChosenDown => FailReason::ChosenDown,
             // 等到最后也没有出现任何地址。
             Reason::Identifying if paths.is_empty() => FailReason::NoRoute,
             Reason::ServiceSilent | Reason::Identifying => FailReason::Silent,
-            _ if !tried.is_empty() => FailReason::Silent,
             _ => FailReason::NoRoute,
         }
     }
@@ -1142,6 +1160,14 @@ impl Engine {
         // 复核期间锁了屏、关了自动打开或改了线路，都以现在的为准。
         if request.source == Source::Plug {
             let mark = (key.0.clone(), self.spot(path));
+            if self.identity_problem(&device, now).is_some() {
+                // 由 settle_plugs 提醒用户核对。
+                self.end(&key);
+                for plug in self.plugs.iter_mut().filter(|p| p.ifindex == path.ifindex) {
+                    plug.done.remove(&key.0);
+                }
+                return;
+            }
             if self.locked || !device.auto_open || !self.policy(&device).allows(path.link) || !self.trusted.contains(&mark) {
                 self.end(&key);
                 let told = self.plugs.iter_mut().find(|p| p.ifindex == path.ifindex).is_none_or(|p| !p.told.insert(key.0.clone()));
@@ -1195,7 +1221,7 @@ impl Engine {
             self.finish(request.id, Ok(path.link));
             if key.1 == Service::Screen {
                 self.handed_at = Some(now);
-                self.sessions.insert(key, Session::Live { path, observed: false, since: now, lost_at: None, noted: false });
+                self.sessions.insert(key, Session::Live { path, observed: false, since: now, lost_at: None, noted: false, failure: None });
             } else {
                 self.sessions.remove(&key);
             }
@@ -1278,6 +1304,9 @@ impl Engine {
 
     fn on_sessions(&mut self, seen: &[Seen], app_running: bool, now: Millis) {
         self.app_running = app_running;
+        for plug in &mut self.plugs {
+            plug.looked = true;
+        }
         let devices = self.prefs.devices.clone();
         for device in &devices {
             let key = (device.id.clone(), Service::Screen);
@@ -1297,6 +1326,13 @@ impl Engine {
                 s.service == p.service && p.addr == s.remote && p.port == s.port && (s.ifindex == 0 || p.ifindex == s.ifindex)
             };
             let hit = paths.into_iter().filter(|p| seen.iter().any(|s| is(p, s))).min_by_key(|p| p.link.tier());
+            // 想改用别的线路却没成功，原来的会话还在：会话照常显示，原因也再留一阵。
+            let failure = match (self.sessions.get(&key), &hit) {
+                (Some(Session::Failed { reason, at, via, .. }), Some(hit)) if !self.via_policy(device, *via).allows(hit.link) => {
+                    Some((*reason, *at))
+                }
+                _ => None,
+            };
             match (self.sessions.get_mut(&key), hit) {
                 (Some(Session::Live { path, observed, lost_at, noted, .. }), Some(hit)) => {
                     *path = hit;
@@ -1306,7 +1342,8 @@ impl Engine {
                 }
                 // 用户自己从系统应用打开的会话也能认出来。
                 (None | Some(Session::Idle | Session::Failed { .. }), Some(hit)) => {
-                    self.sessions.insert(key, Session::Live { path: hit, observed: true, since: now, lost_at: None, noted: false });
+                    self.sessions
+                        .insert(key, Session::Live { path: hit, observed: true, since: now, lost_at: None, noted: false, failure });
                 }
                 (Some(Session::Live { observed: true, lost_at: None, .. }), None) => {
                     // 会话已由用户结束。线路断开的情况由 lost_at 处理。
@@ -1332,7 +1369,7 @@ impl Engine {
         let known_present = self.records.values().any(|r| device.knows_host(&r.host) && link_of(r).is_some())
             || device.hosts.iter().any(|h| self.host_addrs.get(h).is_some_and(|a| !a.is_empty()));
         // 查找还没结束时，自己的设备可能只是晚一点出现。
-        let settled = !known_present && !self.mismatched.contains_key(&device.id) && self.searching(now).is_none();
+        let settled = !known_present && self.searching(now).is_none();
         let Some(instance) = device.instance.as_deref().filter(|_| settled) else { return vec![] };
         let base = base_name(instance);
         let mut out: BTreeMap<String, IdentityCandidate> = BTreeMap::new();
@@ -1359,29 +1396,34 @@ impl Engine {
     }
 
     fn identity_problem(&self, device: &Device, now: Millis) -> Option<FailReason> {
-        if self.mismatched.contains_key(&device.id) {
-            return Some(FailReason::IdentityChanged);
+        // 对方改了名就先选是哪一台，才有地址可以核对指纹。
+        if !self.identity(device, now).is_empty() {
+            return Some(FailReason::IdentityUnknown);
         }
-        (!self.identity(device, now).is_empty()).then_some(FailReason::IdentityUnknown)
+        self.mismatched.contains_key(&device.id).then_some(FailReason::IdentityChanged)
     }
 
     fn spot(&self, path: &Path) -> Spot {
         Spot { ifindex: path.ifindex, generation: self.path_gen(path), addr: path.addr }
     }
 
-    fn set_mismatch(&mut self, id: &str, mismatch: Option<Mismatch>) {
-        let changed = mismatch.as_ref().map(|m| ChangedFingerprint { fingerprint: m.found.clone(), address: m.addr });
-        match mismatch {
-            Some(m) => self.mismatched.insert(id.to_owned(), m),
-            None => self.mismatched.remove(id),
-        };
+    /// 把指纹变化存入偏好。写入失败时，本次运行仍然按内存里的结论处理，过一会儿再存。
+    fn save_mismatched(&mut self, now: Millis) {
         let mut prefs = self.prefs.clone();
-        if let Some(device) = prefs.device_mut(id) {
+        for device in &mut prefs.devices {
             // 不是用户的修改，不影响正在编辑的草稿，因此不改 rev。
-            device.changed_fingerprint = changed;
+            device.changed_fingerprint =
+                self.mismatched.get(&device.id).map(|m| ChangedFingerprint { fingerprint: m.found.clone(), address: m.addr });
         }
-        // 写入失败时，本次运行仍然按内存里的结论拦截。
-        let _ = self.commit(prefs);
+        if prefs == self.prefs {
+            return;
+        }
+        if now >= self.resave_at && self.commit(prefs).is_err() {
+            self.resave_at = now + RESAVE;
+        }
+        if self.resave_at > now {
+            self.arm(self.resave_at);
+        }
     }
 
     fn on_fingerprint(&mut self, id: DeviceId, spot: Spot, fingerprint: Option<String>, now: Millis) {
@@ -1398,13 +1440,13 @@ impl Engine {
                 (Some(true), _) => {
                     // 只有同一个地址重新核对一致才解除。别的线路正常不能说明这条没问题。
                     if self.mismatched.get(&id).is_some_and(|m| m.at(spot.ifindex, spot.addr)) {
-                        self.set_mismatch(&id, None);
+                        self.mismatched.remove(&id);
                     }
                     self.trusted.insert((id.clone(), spot.clone()));
                 }
                 // 绝不用新指纹自动替换已保存的。
                 (Some(false), Some(found)) => {
-                    self.set_mismatch(&id, Some(Mismatch { ifindex: Some(spot.ifindex), addr: spot.addr, found: found.clone() }));
+                    self.mismatched.insert(id.clone(), Mismatch { ifindex: Some(spot.ifindex), addr: spot.addr, found: found.clone() });
                 }
                 (_, None) => {
                     for scan in self.plugs.iter_mut().filter_map(|p| p.scans.get_mut(&id)).filter(|s| s.spot == spot) {
@@ -1436,6 +1478,7 @@ impl Engine {
         if let Some(until) = self.searching(now) {
             self.arm(until);
         }
+        self.save_mismatched(now);
         self.settle_tailnet(now);
         self.sync_hosts();
         self.settle_verifying(now);
@@ -1558,14 +1601,18 @@ impl Engine {
                 request.by.map_or(longer, |by| longer.min(by))
             });
             let wire = wire.is_some();
+            // 线还插着，但一直没有接好。拔掉或已经接好的，不影响改走其他线路。
+            let stuck = self.plugs.iter().any(|p| p.genuine && self.usable_iface(p.ifindex).is_some())
+                && self.wired_up(&device, Service::Screen).is_none();
             match (&choice.path, until) {
-                (Some(p), _) if p.link.is_wired() || !wire && request.via != Via::WhenWired && until.is_none_or(|u| now < u) => {
+                (Some(p), _)
+                    if p.link.is_wired() || !wire && request.via != Via::WhenWired && (!stuck || until.is_none_or(|u| now < u)) =>
+                {
                     self.advance(&device, key.1, request, vec![], now);
                 }
                 (_, Some(until)) if now >= until => {
                     // 等的是有线就如实说有线没好，不擅自改走别的线路。
-                    let recent = self.plugs.iter().any(|p| p.genuine && self.usable_iface(p.ifindex).is_some());
-                    let reason = if recent && !matches!(policy, RoutePolicy::Only(Link::Wifi | Link::Tailscale)) {
+                    let reason = if stuck && !matches!(policy, RoutePolicy::Only(Link::Wifi | Link::Tailscale)) {
                         FailReason::WireTimeout
                     } else {
                         self.explain(&device, key.1, choice.reason, &[])
@@ -1621,17 +1668,21 @@ impl Engine {
                     }
                     now >= until
                 }
-                FailReason::WireTimeout => {
-                    self.wired_up(device, key.1).is_some() || !self.ifaces.values().any(|i| i.link.is_wired() && i.active)
-                }
                 FailReason::IdentityUnknown | FailReason::IdentityChanged => self.identity_problem(device, now).is_none(),
                 _ => {
                     let until = at + FAIL_KEEP;
                     let retested = |p: Path| self.health.get(&p).and_then(Health::last_at).is_some_and(|t| t > at);
-                    let better = self.choice(device, key.1, self.via_policy(device, via), &known, now).path.is_some_and(retested);
-                    // 终端和文件夹的失败只作一时的提示。
+                    let better = match reason {
+                        FailReason::WireTimeout => {
+                            self.wired_up(device, key.1).is_some() || !self.ifaces.values().any(|i| i.link.is_wired() && i.active)
+                        }
+                        _ => self.choice(device, key.1, self.via_policy(device, via), &known, now).path.is_some_and(retested),
+                    };
+                    // 终端和文件夹，还有只用一次的线路，失败只作一时的提示。
                     let old = now >= until
-                        && (key.1 != Service::Screen || self.choice(device, key.1, self.policy(device), &[], now).path.is_some());
+                        && (key.1 != Service::Screen
+                            || matches!(via, Via::Once(_))
+                            || self.choice(device, key.1, self.policy(device), &[], now).path.is_some());
                     if now < until {
                         self.arm(until);
                     }
@@ -1656,6 +1707,17 @@ impl Engine {
             }
             _ => true,
         });
+        for session in self.sessions.values_mut() {
+            if let Session::Live { path, failure, .. } = session
+                && let Some((_, at)) = *failure
+            {
+                if path.link.is_wired() || now >= at + FAIL_KEEP {
+                    *failure = None;
+                } else {
+                    expires = expires.into_iter().chain([at + FAIL_KEEP]).min();
+                }
+            }
+        }
         if let Some(until) = expires {
             self.arm(until);
         }
@@ -1748,12 +1810,17 @@ impl Engine {
                     continue;
                 }
                 let allowed = self.policy(device).allows(path.link);
-                if let Some(Session::Live { path: live, lost_at, .. }) = self.sessions.get(&key) {
+                if let Some(Session::Live { path: live, observed, since, lost_at, .. }) = self.sessions.get(&key) {
                     if lost_at.is_none() {
-                        if !live.link.is_wired() && allowed {
+                        // 会话可能刚结束，或用户取消了登录。插线后确实看到连接，或插线后才打开的，才算在用。
+                        let in_use = *since >= plug.at || *observed && plug.looked;
+                        let upgrade = !live.link.is_wired() && allowed;
+                        if (in_use || plug.looked) && upgrade && self.plugs[index].told.insert(device.id.clone()) {
                             upgrades.push((device.id.clone(), path.ifindex));
                         }
-                        self.plugs[index].close(&device.id);
+                        if in_use {
+                            self.plugs[index].close(&device.id);
+                        }
                         continue;
                     }
                     // 拔线前的会话是否续上了，等下一次观察。原来的接口已经不在时，会话肯定断了。
@@ -1826,6 +1893,7 @@ impl Engine {
             }
             _ => std::mem::take(&mut self.ready).into_iter().filter(|r| self.wire_waits(&r.device, r.ifindex)).collect(),
         };
+        let ready = self.merge_ready(ready);
         if !self.prefs.settings.notify_changes {
             return;
         }
@@ -1841,6 +1909,10 @@ impl Engine {
             self.notify(Cause::Upgrade(id, ifindex), notice);
         }
         let cause = Cause::Ready(ready.iter().map(|r| (r.device.clone(), r.ifindex)).collect());
+        // 同一台接了两条线，只算一台。
+        let mut ready = ready;
+        let mut seen = HashSet::new();
+        ready.retain(|r| seen.insert(r.device.clone()));
         let notice = match ready.as_slice() {
             [] => return,
             [r] => Notice {
@@ -1857,6 +1929,24 @@ impl Engine {
             },
         };
         self.notify(cause, notice);
+    }
+
+    /// 已经提醒过、通知还有效的设备又接好了另一条线，只记下来，不再提醒。
+    fn merge_ready(&mut self, mut ready: Vec<Ready>) -> Vec<Ready> {
+        ready.retain(|r| {
+            let shown = self.posted.values_mut().find_map(|(cause, _)| match cause {
+                Cause::Ready(list) if list.iter().any(|(id, _)| *id == r.device) => Some(list),
+                _ => None,
+            });
+            match shown {
+                Some(list) => {
+                    list.push((r.device.clone(), r.ifindex));
+                    false
+                }
+                None => true,
+            }
+        });
+        ready
     }
 
     /// 一次插线对每台设备最多提醒一次。
@@ -1888,13 +1978,17 @@ impl Engine {
             Cause::Ready(list) => list.iter().any(|(id, ifindex)| self.wire_waits(id, *ifindex)),
             Cause::Upgrade(id, ifindex) => {
                 let session = self.sessions.get(&(id.clone(), Service::Screen));
-                matches!(session, Some(Session::Live { path, .. }) if !path.link.is_wired()) && self.wire_open(id, *ifindex)
+                let wireless = matches!(session, Some(Session::Live { path, .. }) if !path.link.is_wired());
+                // 无线会话结束后线还插着，仍然可以用有线打开。
+                wireless && self.wire_open(id, *ifindex) || self.wire_waits(id, *ifindex)
             }
             Cause::Dropped(key, link) => {
                 matches!(self.sessions.get(key), Some(Session::Live { lost_at: Some(_), path, .. }) if self.usable_iface(path.ifindex).is_none())
                     && self.prefs.device(&key.0).is_some_and(|d| self.policy(d).allows(*link))
             }
-            Cause::Failed(key) => matches!(self.sessions.get(key), Some(Session::Failed { .. })),
+            Cause::Failed(key) => {
+                matches!(self.sessions.get(key), Some(Session::Failed { .. } | Session::Live { failure: Some(_), .. }))
+            }
             Cause::Identity(id) => self.prefs.device(id).is_some_and(|d| self.identity_problem(d, now).is_some()),
         }
     }
@@ -1931,6 +2025,8 @@ impl Engine {
         }
         let mut due: BTreeMap<Path, Millis> = BTreeMap::new();
         let fresh: HashSet<u32> = self.plugs.iter().filter(|p| p.genuine).map(|p| p.ifindex).collect();
+        // 插线后还没给这台设备下结论。
+        let open = |id: &DeviceId, ifindex: u32| self.plugs.iter().any(|p| p.genuine && p.ifindex == ifindex && !p.done.contains(id));
         for device in &self.prefs.devices {
             let urgent = self.identifying(device, now).is_some();
             for service in Service::ALL {
@@ -1949,6 +2045,9 @@ impl Engine {
                         Some((h, at)) if h.consecutive_oks() == 1 && fresh.contains(&path.ifindex) => at + 700,
                         Some((_, at)) if watched => at + 1_000,
                         Some((_, at)) if (waiting || urgent) && path.link.is_wired() && service == Service::Screen => at + 700,
+                        Some((h, at)) if service == Service::Screen && h.status() != Status::Up && open(&device.id, path.ifindex) => {
+                            at + RETRY_PLUGGED
+                        }
                         Some((_, at)) if self.menu_open && service == Service::Screen => at + 3_000,
                         Some((h, at)) if h.status() == Status::Down => {
                             if at < self.recheck_since {
@@ -2120,8 +2219,8 @@ impl Engine {
         let mut latency = choice.path.as_ref().and_then(|p| self.latency(p));
         let by_link = |l: Link| if l.is_wired() { Glyph::Wired } else { Glyph::Wireless };
         let (primary, secondary, glyph) = match &session {
-            _ if changed.is_some() => (Primary::VerifyIdentity, None, Glyph::Attention),
             _ if !identity.is_empty() => (Primary::PickIdentity, None, Glyph::Attention),
+            _ if changed.is_some() => (Primary::VerifyIdentity, None, Glyph::Attention),
             Session::Verifying { path, .. } | Session::Launching { path, .. } => {
                 link = Some(path.link);
                 latency = self.latency(path);
@@ -2183,7 +2282,7 @@ impl Engine {
             },
             failure: match &session {
                 _ if changed.is_some() => Some(FailReason::IdentityChanged),
-                Session::Failed { reason, .. } => Some(*reason),
+                Session::Failed { reason, .. } | Session::Live { failure: Some((reason, _)), .. } => Some(*reason),
                 _ if matches!(primary, Primary::Retry | Primary::Search) => Some(self.explain(device, Service::Screen, reason, &[])),
                 _ => None,
             },
@@ -2193,6 +2292,8 @@ impl Engine {
                     Some(Session::Failed { reason, at, .. }) => Some((*at, ServiceFailure { service, reason: *reason })),
                     _ => None,
                 })
+                // 之后屏幕共享也失败了，就以屏幕共享的为准。
+                .filter(|(at, _)| !matches!(&session, Session::Failed { at: later, .. } if later > at))
                 .max_by_key(|(at, _)| *at)
                 .map(|(_, f)| f),
             opening: [Service::Ssh, Service::Files]

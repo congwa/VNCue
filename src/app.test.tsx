@@ -49,6 +49,12 @@ describe("连接", () => {
     expect(button("打开屏幕共享")).toBeTruthy();
   });
 
+  it("屏幕共享也没打开时，先说明刚点的终端为什么打不开", async () => {
+    await open("failed", (b) => b.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, serviceFailure: { service: "ssh", reason: "silent" } })) })));
+    expect(screen.getByText(failureText("zh", "ssh", "silent"))).toBeTruthy();
+    expect(screen.queryByText("对方没有打开屏幕共享")).toBeNull();
+  });
+
   it("终端打开过程中显示进度", async () => {
     await open("wired", (b) => b.update((s) => ({ ...s, devices: s.devices.map((d) => ({ ...d, opening: ["ssh"] })) })));
     expect(button("SSH 终端").getAttribute("aria-busy")).toBe("true");

@@ -43,10 +43,11 @@ export function DevicePage({ d }: { d: DeviceView }) {
 
   const connect = (service: Service) => run({ type: "connect", device: id, service, via: { kind: "best" } });
   const caption = d.latencyMs !== null && d.glyph !== "offline" ? formatMs(d.latencyMs) : statusText(t, d);
-  const note = d.failure
-    ? failureText(lang, "screen", d.failure)
-    : d.serviceFailure
-      ? failureText(lang, d.serviceFailure.service, d.serviceFailure.reason)
+  // 终端和文件夹的失败是用户刚点出来的，只显示一阵，所以先说它。
+  const note = d.serviceFailure
+    ? failureText(lang, d.serviceFailure.service, d.serviceFailure.reason)
+    : d.failure
+      ? failureText(lang, "screen", d.failure)
       : d.primary.kind === "switchToWired"
         ? t.endOldFirst
         : d.session.kind === "observed"
