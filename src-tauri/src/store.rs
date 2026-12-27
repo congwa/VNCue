@@ -85,10 +85,12 @@ mod tests {
     fn never_overwrites_a_newer_file_and_keeps_a_damaged_one() {
         let dir = dir("newer");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("preferences.json"), r#"{"schema":99}"#).unwrap();
+        let newer = r#"{"schema":99,"settings":{"terminal":"someday"}}"#;
+        fs::write(dir.join("preferences.json"), newer).unwrap();
         let (store, prefs) = Store::open(dir.clone()).unwrap();
         assert!(!store.save(&prefs));
-        assert_eq!(fs::read_to_string(dir.join("preferences.json")).unwrap(), r#"{"schema":99}"#);
+        assert_eq!(fs::read_to_string(dir.join("preferences.json")).unwrap(), newer);
+        assert!(!dir.join("preferences.damaged.json").exists());
         fs::write(dir.join("preferences.json"), "{oops").unwrap();
         Store::open(dir.clone()).unwrap();
         assert_eq!(fs::read_to_string(dir.join("preferences.damaged.json")).unwrap(), "{oops");

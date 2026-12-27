@@ -27,6 +27,8 @@ struct Sim {
     activated: usize,
     probes: usize,
     scans: usize,
+    /// 每次读取指纹用的端口。
+    ports: Vec<u16>,
     browses: usize,
     tail_reads: usize,
     withdrawn: Vec<String>,
@@ -84,6 +86,7 @@ impl Sim {
             activated: 0,
             probes: 0,
             scans: 0,
+            ports: vec![],
             browses: 0,
             tail_reads: 0,
             withdrawn: vec![],
@@ -138,8 +141,9 @@ impl Sim {
                     self.opened.push(url);
                     self.pending.push_back((self.now + 50, Event::Opened { request, ok: self.open_ok }));
                 }
-                Effect::ScanFingerprint { device, spot, .. } => {
+                Effect::ScanFingerprint { device, spot, port } => {
                     self.scans += 1;
+                    self.ports.push(port);
                     self.pending.push_back((self.now + 80, Event::Fingerprint { device, spot, fingerprint: self.fingerprint.clone() }));
                 }
                 Effect::RefreshTailnet => {
@@ -2417,4 +2421,243 @@ fn a_change_that_could_not_be_saved_is_saved_later() {
     s.disk_ok.store(true, Ordering::Relaxed);
     s.run(RESAVE);
     assert_eq!(saved(&s), None);
+}
+
+// ---- 第四轮审查 ----
+
+/// 正在用的会话，`addr` 是系统应用连接的地址。
+fn look(s: &mut Sim, addr: &str, ifindex: u32, times: usize) {
+    for _ in 0..times {
+        s.observe(addr, ifindex);
+        s.run(3_000);
+    }
+}
+
+fn no_sessions(s: &mut Sim, app_running: bool) {
+    s.send(Event::Sessions { seen: vec![], app_running });
+}
+
+#[test]
+fn choosing_the_known_mac_stops_asking() {
+    let mut s = Sim::with_devices(&["Mac mini"]);
+    s.reachable("192.168.1.99", 10);
+    s.found("other.local", "Mac mini", WIFI, "192.168.1.99");
+    s.run(10_000);
+    s.screen("d1", Via::Best);
+    assert_eq!(s.dev("d1").identity.len(), 2);
+    let before = s.e.prefs().devices[0].hosts.clone();
+    s.cmd(Command::ConfirmIdentity { device: "d1".into(), host: "mac0.local".into() }).unwrap();
+    s.run(2_000);
+    let d = s.dev("d1");
+    assert_eq!((d.identity.len(), d.failure), (0, Some(FailReason::NoRoute)), "不再询问，只是还没找到它");
+    assert_eq!(s.snap().icon, Glyph::Offline);
+    assert_eq!(s.e.prefs().devices[0].hosts, before);
+    // 原来那台出现后照常使用，不会连到另一台。
+    s.on_wifi(0);
+    s.run(2_000);
+    s.screen("d1", Via::Best);
+    s.run(500);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+}
+
+/// Wi-Fi 上同时公布 IPv4 和链路本地地址。
+fn with_scoped_address() -> Sim {
+    let mut s = auto();
+    for service in Service::ALL {
+        let key = RecordKey { service, instance: "我的 Mac mini".into(), domain: "local.".into(), ifindex: WIFI };
+        let addrs = [ip("192.168.1.20"), ip("fe80::2")].into();
+        s.send(Event::Found { record: Record { key, host: "mac0.local".into(), port: service.default_port(), addrs, generation: 0 } });
+    }
+    s.run(2_000);
+    s
+}
+
+#[test]
+fn a_session_on_a_scoped_address_counts_as_in_use() {
+    let mut s = with_scoped_address();
+    s.observe("fe80::2", WIFI);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+    s.plug();
+    s.observe("fe80::2", WIFI);
+    s.wire(0);
+    look(&mut s, "fe80::2", WIFI, 4);
+    assert!(s.opened.is_empty(), "正在使用，不再自动打开一个");
+    assert_eq!(s.labels()[0], "改用有线");
+    // 自己选路时仍然不用这个地址。
+    no_sessions(&mut s, false);
+    s.unplug();
+    s.run(2_000);
+    s.screen("d1", Via::Best);
+    s.run(500);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
+}
+
+/// Wi-Fi 会话打开已久，插线后点“改用有线”。插线和交接都过去很久，不会因此继续查看。
+fn switching_an_old_session() -> Sim {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    s.run(500);
+    look(&mut s, "192.168.1.20", WIFI, 220);
+    s.plug();
+    s.observe("192.168.1.20", WIFI);
+    s.wire(0);
+    look(&mut s, "192.168.1.20", WIFI, 15);
+    s.opened.clear();
+    s.screen("d1", Via::Wired);
+    s
+}
+
+#[test]
+fn a_failed_switch_does_not_forget_the_old_session() {
+    let mut s = switching_an_old_session();
+    verified(&mut s, Outcome::Err(ProbeError::Timeout));
+    assert!(matches!(s.e.sessions.get(&key("d1")), Some(Session::Failed { .. })));
+    assert!(s.e.wants_observation(s.now), "还要看原来的会话在不在");
+    s.observe("192.168.1.20", WIFI);
+    let d = s.dev("d1");
+    assert_eq!((d.session, d.failure), (SessionView::Observed { link: Link::Wifi }, Some(FailReason::Silent)));
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (0, 1), "回到原来的会话");
+
+    // 原来的会话也结束了，看过一次就不再继续看。
+    let mut s = switching_an_old_session();
+    verified(&mut s, Outcome::Err(ProbeError::Timeout));
+    no_sessions(&mut s, true);
+    assert!(!s.e.wants_observation(s.now));
+}
+
+#[test]
+fn canceling_a_switch_does_not_forget_the_old_session() {
+    let mut s = switching_an_old_session();
+    // 请求还没有结果时看到的不算数。
+    s.observe("192.168.1.20", WIFI);
+    s.cmd(Command::Cancel { device: "d1".into(), service: Service::Screen }).unwrap();
+    assert!(s.e.wants_observation(s.now));
+    s.observe("192.168.1.20", WIFI);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
+}
+
+#[test]
+fn a_matching_session_is_brought_forward_instead_of_opened_twice() {
+    for via in [Via::Best, Via::Wired, Via::WhenWired, Via::Once(Link::Usb)] {
+        let mut s = one();
+        s.plug();
+        s.wire(0);
+        s.run(3_000);
+        s.screen("d1", via);
+        s.run(500);
+        s.observe("169.254.2.1", USB);
+        s.screen("d1", via);
+        s.run(1_000);
+        assert_eq!((s.opened.len(), s.activated), (1, 1), "{via:?}");
+        assert_eq!(s.finished.last().unwrap().1, Ok(Link::Usb));
+        // 指定了别的线路，就是要换。
+        s.screen("d1", Via::Once(Link::Wifi));
+        s.run(1_000);
+        assert_eq!(s.opened.last().unwrap(), "vnc://192.168.1.20");
+    }
+}
+
+#[test]
+fn a_session_closed_just_now_is_opened_again() {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    s.run(500);
+    look(&mut s, "192.168.1.20", WIFI, 3);
+    // 用户关掉窗口后马上按快捷键。执行前先看一眼，见 `Command::opens_screen`。
+    assert!(Command::ConnectDefault.opens_screen());
+    assert!(Command::Connect { device: "d1".into(), service: Service::Screen, via: Via::Wired }.opens_screen());
+    assert!(!Command::Connect { device: "d1".into(), service: Service::Ssh, via: Via::Best }.opens_screen());
+    no_sessions(&mut s, true);
+    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.run(500);
+    assert_eq!((s.opened.len(), s.activated), (2, 0));
+}
+
+fn denied() -> Sim {
+    let mut s = one();
+    s.send(Event::Access { access: Access::Denied });
+    s.run(60_000);
+    s
+}
+
+#[test]
+fn coming_back_to_the_window_retries_local_network_access() {
+    // 仍然不允许：很快再次被拒绝，提示一直都在。
+    let mut s = denied();
+    let before = s.browses;
+    s.run(60_000);
+    assert_eq!(s.browses, before, "没有人看时不反复重试");
+    s.send(Event::WindowFocused);
+    assert_eq!((s.browses, s.snap().access), (before + 1, Access::Denied));
+    s.run(100);
+    s.send(Event::Access { access: Access::Denied });
+    s.run(60_000);
+    assert_eq!((s.browses, s.snap().access), (before + 1, Access::Denied));
+
+    // 已经允许，也找到了设备。
+    s.send(Event::WindowFocused);
+    s.on_wifi(0);
+    s.run(1_000);
+    assert_eq!((s.snap().access, s.labels()[0].as_str()), (Access::Granted, "打开屏幕共享"));
+    let settled = s.browses;
+    s.send(Event::WindowFocused);
+    assert_eq!(s.browses, settled, "正常时切换窗口不重新查找");
+}
+
+#[test]
+fn allowed_access_is_noticed_even_when_no_mac_is_nearby() {
+    for event in [Event::WindowFocused, Event::MenuOpen { open: true }] {
+        let mut s = Sim::new(Prefs::default());
+        s.ifaces(vec![wifi()]);
+        s.cmd(Command::StartSearch).unwrap();
+        s.send(Event::Access { access: Access::Denied });
+        s.run(60_000);
+        s.send(event);
+        s.run(ACCESS_LIMIT - 1);
+        assert_eq!(s.snap().access, Access::Denied, "还不确定时不闪动");
+        s.run(1);
+        assert_eq!((s.snap().access, s.snap().searching), (Access::Unknown, true));
+        // 迟到的拒绝仍然算数。
+        s.send(Event::Access { access: Access::Denied });
+        assert_eq!(s.snap().icon, Glyph::Attention);
+    }
+}
+
+#[test]
+fn auto_open_reads_the_fingerprint_on_the_advertised_port() {
+    let ssh = |s: &mut Sim, port| {
+        let key = RecordKey { service: Service::Ssh, instance: "我的 Mac mini".into(), domain: "local.".into(), ifindex: USB };
+        let record = Record { key, host: "mac0.local".into(), port, addrs: [ip("169.254.2.1")].into(), generation: 0 };
+        s.send(Event::Found { record });
+    };
+    let mut s = auto();
+    s.ports.clear();
+    s.plug();
+    s.wire(0);
+    ssh(&mut s, 2222);
+    s.run(3_000);
+    assert_eq!((s.ports.as_slice(), s.opened.len()), (&[2222][..], 1));
+
+    // 用户填的端口优先。
+    let mut s = auto();
+    s.e.prefs.devices[0].ssh_port = Some(2200);
+    s.ports.clear();
+    s.plug();
+    s.wire(0);
+    ssh(&mut s, 2222);
+    s.run(3_000);
+    assert_eq!(s.ports, [2200]);
+
+    // 没有公布远程登录时用默认端口。
+    let mut s = auto();
+    s.ports.clear();
+    s.plug();
+    s.wire(0);
+    s.send(Event::Lost {
+        key: RecordKey { service: Service::Ssh, instance: "我的 Mac mini".into(), domain: "local.".into(), ifindex: USB },
+    });
+    s.run(3_000);
+    assert_eq!(s.ports, [22]);
 }

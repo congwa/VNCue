@@ -42,6 +42,8 @@ const CHECK_LIMIT: Millis = 4_000;
 const VERIFY_LIMIT: Millis = 12_000;
 /// 开始查找或刚连上网络后，这段时间内“没查到”不等于“不存在”。
 const DISCOVER: Millis = 3_000;
+/// 缺少本地网络权限时重新查找，这么久没有再被拒绝就当作已经允许。
+const ACCESS_LIMIT: Millis = 1_500;
 /// Tailscale 状态最多等这么久，超过就当作没有回应。
 const TAILNET_LIMIT: Millis = 5_000;
 /// 连接前，超过这么久的 Tailscale 状态要重新读取。
@@ -79,6 +81,7 @@ pub enum Event {
     Tailnet { state: TailnetState },
     Fingerprint { device: DeviceId, spot: Spot, fingerprint: Option<String> },
     MenuOpen { open: bool },
+    WindowFocused,
     Tick,
 }
 
@@ -322,7 +325,11 @@ pub struct Engine {
     /// 上次看到的屏幕共享应用是否在运行，以及上次交给它的时间。
     app_running: bool,
     handed_at: Option<Millis>,
+    /// 用户改用别的线路时原来的会话。请求没成功的话，它多半还在，要继续看到有结论为止。
+    prior: HashMap<Key, Path>,
     access: Access,
+    /// 被拒绝后又试了一次，还不知道结果。
+    access_asked: Option<Millis>,
     browsing: bool,
     browsed_at: Millis,
     /// 在此之前，没查到的设备按识别中处理。
@@ -386,7 +393,9 @@ impl Engine {
             locked: false,
             app_running: false,
             handed_at: None,
+            prior: HashMap::new(),
             access: Access::Unknown,
+            access_asked: None,
             browsing: false,
             browsed_at: 0,
             discover_until: 0,
@@ -477,7 +486,10 @@ impl Engine {
                     self.host_addrs.insert(host, addrs);
                 }
             }
-            Event::Access { access } => self.access = access,
+            Event::Access { access } => {
+                self.access = access;
+                self.access_asked = None;
+            }
             Event::Probed { path, generation, verify, outcome } => self.on_probed(path, generation, verify, outcome, now),
             Event::Opened { request, ok } => self.on_opened(request, ok, now),
             Event::Sessions { seen, app_running } => self.on_sessions(&seen, app_running, now),
@@ -502,15 +514,13 @@ impl Engine {
             Event::Fingerprint { device, spot, fingerprint } => self.on_fingerprint(device, spot, fingerprint, now),
             Event::MenuOpen { open } => {
                 self.menu_open = open;
-                // 用户可能刚在系统设置里重新允许，打开菜单时再试一次。
-                if open && self.browsing && self.access == Access::Denied {
-                    self.effects.push(Effect::Browse);
-                }
                 if open {
+                    self.retry_access(now);
                     self.recheck_since = now;
                     self.want_tailnet(now);
                 }
             }
+            Event::WindowFocused => self.retry_access(now),
             Event::Tick => {}
         }
         self.settle(now);
@@ -623,6 +633,11 @@ impl Engine {
                     return Err(CommandError::NotAllowed);
                 }
                 let host = handoff::check_host(&host)?;
+                // 选的就是原来那台：现有的主机名不用改，其他同名的不再问。
+                if self.device(&device)?.knows_host(&host) {
+                    self.reject_others(&device, now)?;
+                    return Ok(Ack::Done);
+                }
                 let instance = self.records.values().find(|r| r.host == host).map(|r| r.key.instance.clone());
                 self.sessions.retain(|(d, _), s| *d != device || !matches!(s, Session::Failed { .. }));
                 self.edit(&device, |d| {
@@ -631,11 +646,7 @@ impl Engine {
                     Ok(())
                 })?;
             }
-            Command::RejectIdentity { device } => {
-                for c in self.identity(self.device(&device)?, now) {
-                    self.rejected.insert((device.clone(), c.host));
-                }
-            }
+            Command::RejectIdentity { device } => self.reject_others(&device, now)?,
             Command::ScanFingerprint { device } => {
                 // 指纹变了时，要核对的是读到新指纹的那个地址，不是另一条还正常的线路。
                 let changed = self.mismatched.get(&device).and_then(|m| {
@@ -773,6 +784,7 @@ impl Engine {
         self.current.retain(|(d, _), _| d != id);
         self.trusted.retain(|(d, _)| d != id);
         self.rejected.retain(|(d, _)| d != id);
+        self.prior.retain(|(d, _), _| d != id);
         self.mismatched.remove(id);
         self.history.retain(|((d, _), _)| d != id);
         if self.watch.as_ref().is_some_and(|(d, _)| d == id) {
@@ -798,7 +810,31 @@ impl Engine {
         self.browsing = true;
         self.browsed_at = now;
         self.discover_until = now + DISCOVER;
+        if self.access == Access::Denied {
+            self.access_asked.get_or_insert(now);
+        }
         self.effects.push(Effect::Browse);
+    }
+
+    /// 用户可能刚在系统设置里重新允许，回到菜单或窗口时再试一次。
+    fn retry_access(&mut self, now: Millis) {
+        if self.browsing && self.access == Access::Denied {
+            self.start_browse(now);
+        }
+    }
+
+    /// 仍然不允许时很快会再收到拒绝。没有收到就是已经允许，只是附近还没找到 Mac。
+    fn settle_access(&mut self, now: Millis) {
+        let Some(at) = self.access_asked else { return };
+        if self.access != Access::Denied {
+            self.access_asked = None;
+        } else if now < at + ACCESS_LIMIT {
+            self.arm(at + ACCESS_LIMIT);
+        } else {
+            self.access_asked = None;
+            self.access = Access::Unknown;
+            self.discover_until = now + DISCOVER;
+        }
     }
 
     /// 局域网里是否还可能马上出现新的设备。
@@ -896,6 +932,14 @@ impl Engine {
 
     /// 一台设备某项服务当前所有可以尝试的路径。
     fn paths(&self, device: &Device, service: Service) -> Vec<Path> {
+        let out = self.all_paths(device, service);
+        // 同一接口有其他地址时，不用带作用域的 IPv6。
+        let plain: HashSet<u32> = out.iter().filter(|p| !is_link_local_v6(&p.addr)).map(|p| p.ifindex).collect();
+        out.into_iter().filter(|p| !is_link_local_v6(&p.addr) || !plain.contains(&p.ifindex)).collect()
+    }
+
+    /// 对方的全部地址，包括 VNCue 自己不会选用的。用户从系统应用打开的会话可能用到它们。
+    fn all_paths(&self, device: &Device, service: Service) -> BTreeSet<Path> {
         let mut out: BTreeSet<Path> = BTreeSet::new();
         let port = |advertised: u16| match (service, device.ssh_port) {
             (Service::Ssh, Some(p)) => p,
@@ -926,9 +970,14 @@ impl Engine {
         {
             out.insert(Path { service, link: Link::Tailscale, ifindex: iface.index, addr, port: port(service.default_port()) });
         }
-        // 同一接口有其他地址时，不用带作用域的 IPv6。
-        let plain: HashSet<u32> = out.iter().filter(|p| !is_link_local_v6(&p.addr)).map(|p| p.ifindex).collect();
-        out.into_iter().filter(|p| !is_link_local_v6(&p.addr) || !plain.contains(&p.ifindex)).collect()
+        out
+    }
+
+    /// 在这个位置上读取指纹用的端口。用户填的优先，其次是对方公布的。
+    fn ssh_port(&self, device: &Device, spot: &Spot) -> u16 {
+        let paths: Vec<Path> = self.all_paths(device, Service::Ssh).into_iter().filter(|p| p.ifindex == spot.ifindex).collect();
+        let path = paths.iter().find(|p| p.addr == spot.addr).or(paths.first());
+        path.map(|p| p.port).or(device.ssh_port).unwrap_or(Service::Ssh.default_port())
     }
 
     fn tailnet_addr(&self, device: &Device) -> Option<IpAddr> {
@@ -1040,12 +1089,15 @@ impl Engine {
             _ => {}
         }
         let request = self.new_request(source, via, now);
-        // 会话还在时只把它带到前面。一直没看到连接的会话由 settle_live 按时清除。
-        if let (Via::Best, Some(Session::Live { path, lost_at: None, .. })) = (via, self.sessions.get(&key)) {
-            let link = path.link;
-            self.effects.push(Effect::Activate(service));
-            self.finish(request.id, Ok(link));
-            return Ok(Ack::Started(request.id));
+        // 会话还在，线路也合要求时，只把它带到前面。一直没看到连接的会话由 settle_live 按时清除。
+        if let Some(Session::Live { path, lost_at: None, .. }) = self.sessions.get(&key) {
+            let path = path.clone();
+            if via == Via::Best || policy.allows(path.link) {
+                self.effects.push(Effect::Activate(service));
+                self.finish(request.id, Ok(path.link));
+                return Ok(Ack::Started(request.id));
+            }
+            self.prior.insert(key.clone(), path);
         }
         if let Some(reason) = self.identity_problem(&device, now) {
             self.fail(&key, request, reason, None, now);
@@ -1310,18 +1362,15 @@ impl Engine {
         let devices = self.prefs.devices.clone();
         for device in &devices {
             let key = (device.id.clone(), Service::Screen);
-            let mut paths = self.paths(device, Service::Screen);
+            let mut paths = self.all_paths(device, Service::Screen);
             // 发现记录会过期，连接不会因此断开，所以会话自己的地址也参与比对。
             // 接口已经断开时除外：系统里残留的旧连接不算还在使用。
-            let mut back = false;
-            if let Some(Session::Live { path, .. }) = self.sessions.get(&key)
-                && self.usable_iface(path.ifindex).is_some()
-            {
-                back = true;
-                if !paths.contains(path) {
-                    paths.push(path.clone());
-                }
-            }
+            let live = match self.sessions.get(&key) {
+                Some(Session::Live { path, .. }) => Some(path),
+                _ => None,
+            };
+            let back = live.is_some_and(|p| self.usable_iface(p.ifindex).is_some());
+            paths.extend(live.into_iter().chain(self.prior.get(&key)).filter(|p| self.usable_iface(p.ifindex).is_some()).cloned());
             let is = |p: &Path, s: &Seen| {
                 s.service == p.service && p.addr == s.remote && p.port == s.port && (s.ifindex == 0 || p.ifindex == s.ifindex)
             };
@@ -1343,7 +1392,7 @@ impl Engine {
                 // 用户自己从系统应用打开的会话也能认出来。
                 (None | Some(Session::Idle | Session::Failed { .. }), Some(hit)) => {
                     self.sessions
-                        .insert(key, Session::Live { path: hit, observed: true, since: now, lost_at: None, noted: false, failure });
+                        .insert(key.clone(), Session::Live { path: hit, observed: true, since: now, lost_at: None, noted: false, failure });
                 }
                 (Some(Session::Live { observed: true, lost_at: None, .. }), None) => {
                     // 会话已由用户结束。线路断开的情况由 lost_at 处理。
@@ -1357,6 +1406,10 @@ impl Engine {
                     self.sessions.remove(&key);
                 }
                 _ => {}
+            }
+            // 请求已经有了结果，原来的会话还在不在也看清楚了。
+            if !app_running || self.sessions.get(&key).is_none_or(|s| s.pending().is_none()) {
+                self.prior.remove(&key);
             }
         }
     }
@@ -1393,6 +1446,14 @@ impl Engine {
         }
         let known = device.hosts.iter().map(|h| IdentityCandidate { host: h.clone(), name: instance.to_owned(), link: None, known: true });
         known.chain(out.into_values()).collect()
+    }
+
+    /// 其他同名设备都不是这一台，不再询问。
+    fn reject_others(&mut self, id: &str, now: Millis) -> Result<(), CommandError> {
+        let device = self.device(id)?;
+        let others: Vec<String> = self.identity(device, now).into_iter().filter(|c| !c.known).map(|c| c.host).collect();
+        self.rejected.extend(others.into_iter().map(|host| (id.to_owned(), host)));
+        Ok(())
     }
 
     fn identity_problem(&self, device: &Device, now: Millis) -> Option<FailReason> {
@@ -1475,6 +1536,7 @@ impl Engine {
 
     fn settle(&mut self, now: Millis) {
         self.wake = None;
+        self.settle_access(now);
         if let Some(until) = self.searching(now) {
             self.arm(until);
         }
@@ -1878,7 +1940,7 @@ impl Engine {
                 } else if now < scan.next {
                     self.arm(scan.next);
                 } else if self.scanning.insert(mark) {
-                    let port = device.ssh_port.unwrap_or(22);
+                    let port = self.ssh_port(device, &spot);
                     self.effects.push(Effect::ScanFingerprint { device: device.id.clone(), spot, port });
                 }
                 self.plugs[index].scans.insert(device.id.clone(), scan);
@@ -2323,7 +2385,7 @@ impl Engine {
     /// 登录可能要很久，交接后应用还开着时继续留意一阵。
     pub fn wants_observation(&self, now: Millis) -> bool {
         let login = self.app_running && self.handed_at.is_some_and(|at| now < at + LOGIN_WATCH);
-        login || !self.plugs.is_empty() || self.sessions.values().any(|s| matches!(s, Session::Live { .. }))
+        login || !self.plugs.is_empty() || !self.prior.is_empty() || self.sessions.values().any(|s| matches!(s, Session::Live { .. }))
     }
 
     /// 还有设备没测出结论，稍等即可得到答案。

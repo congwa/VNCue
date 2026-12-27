@@ -70,6 +70,7 @@ texts! {
     CliNoDevice: "还没有收藏设备。打开 VNCue 查找 Mac。", "No saved Macs yet. Open VNCue to find one.";
     CliPick: "有多台，选一台：", "Several Macs match. Choose one:";
     CliNoApp: "VNCue 没有响应。", "VNCue is not responding.";
+    CliMissing: "VNCue 里缺少命令行程序，请重新安装 VNCue。", "The command line tool is missing. Reinstall VNCue.";
     LocalNetwork: "本地网络", "Local Network";
     Edit: "编辑", "Edit";
     Window: "窗口", "Window";
@@ -187,6 +188,21 @@ impl Lang {
         match self {
             Lang::Zh => format!("{device}，已交给系统应用（{}）", self.link(link)),
             Lang::En => format!("{device}: handed off to the system app ({})", self.link(link)),
+        }
+    }
+
+    /// 命令行的安装位置上已有别的程序。
+    pub fn cli_taken(self, path: &str) -> String {
+        match self {
+            Lang::Zh => format!("{path} 已被其他程序占用"),
+            Lang::En => format!("{path} is already used by another program"),
+        }
+    }
+
+    pub fn cli_not_written(self, path: &str) -> String {
+        match self {
+            Lang::Zh => format!("无法写入 {path}"),
+            Lang::En => format!("Couldn’t write {path}"),
         }
     }
 

@@ -12,9 +12,9 @@ use tauri::ipc::Channel;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vncue_core::command::{Command, CommandError, Page, Source, Via};
 use vncue_core::engine::{Ack, Effect, Engine, Event};
-use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, match_name};
+use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, label, match_name};
 use vncue_core::model::{Link, Millis, Service};
-use vncue_core::prefs::{Language, SettingChange, Settings};
+use vncue_core::prefs::{Device, Language, SettingChange, Settings};
 use vncue_core::text::{Lang, T};
 use vncue_core::view::{Access, Facts, FailReason, Push, PushBody, Snapshot};
 use vncue_macos::{clock, dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
@@ -32,6 +32,7 @@ enum Msg {
     Cli(Action, oneshot::Sender<Reply>),
     Attach(u64, Channel<Push>),
     Detach(u64),
+    Focused,
     Resync,
     Push(PushBody),
     Report(bool, oneshot::Sender<String>),
@@ -65,7 +66,7 @@ impl Handle {
     pub async fn cli(&self, action: Action) -> Reply {
         let (tx, rx) = oneshot::channel();
         self.send(Msg::Cli(action, tx));
-        rx.await.unwrap_or(Reply::Error { code: ErrorCode::Failed, message: "VNCue 正在退出。".into() })
+        rx.await.unwrap_or(Reply::Error { code: ErrorCode::Failed, message: "VNCue is quitting. / VNCue 正在退出。".into() })
     }
 
     pub async fn report(&self, full: bool) -> String {
@@ -80,6 +81,11 @@ impl Handle {
 
     pub fn detach(&self, window: u64) {
         self.send(Msg::Detach(window));
+    }
+
+    /// 管理窗口回到最前面。用户可能刚从系统设置回来。
+    pub fn focused(&self) {
+        self.send(Msg::Focused);
     }
 
     pub fn resync(&self) {
@@ -295,6 +301,10 @@ impl Runtime {
                     );
                 }
             }
+            Msg::Focused => {
+                self.engine.handle(Event::WindowFocused, now());
+                self.change_facts(|f| f.login = login::state());
+            }
             Msg::Resync => {
                 if let Some(a) = &mut self.attached {
                     a.last = None;
@@ -322,6 +332,10 @@ impl Runtime {
 
     /// 涉及系统登记的设置先向系统登记，成功后再保存，保存失败则撤回。
     fn command(&mut self, source: Source, command: Command) -> CommandResult {
+        // 通知的按钮照所写的做。先查看会让通知失效，点了反而不连接。
+        if source != Source::Notification && command.opens_screen() {
+            self.observe();
+        }
         let before = self.engine.prefs().settings.clone();
         match &command {
             Command::Change { change: SettingChange::LaunchAtLogin(on) } => {
@@ -347,7 +361,8 @@ impl Runtime {
                 return result;
             }
             Command::InstallCli => {
-                let path = cli_install::install().map_err(|message| CommandError::Failed { message })?;
+                let lang = self.engine.facts().lang;
+                let path = cli_install::install().map_err(|p| CommandError::Failed { message: p.text(lang) })?;
                 self.change_facts(|f| f.cli_path = Some(path));
                 return Ok(());
             }
@@ -511,6 +526,7 @@ impl Runtime {
     fn answer(&mut self, action: Action, reply: oneshot::Sender<Reply>) {
         let snapshot = self.engine.snapshot(now());
         let lang = snapshot.facts.lang;
+        let saved: Vec<&Device> = snapshot.devices.iter().map(|d| &d.config).collect();
         let result = match action {
             Action::Status => Ok(Reply::Status {
                 lang,
@@ -518,7 +534,7 @@ impl Runtime {
                     .devices
                     .iter()
                     .map(|d| StatusLine {
-                        name: d.config.name.clone(),
+                        name: label(&saved, &d.config),
                         is_default: d.is_default,
                         link: d.link,
                         latency_ms: d.latency_ms,
@@ -535,7 +551,11 @@ impl Runtime {
                     .map_err(|r| Reply::Error { code: ErrorCode::Unavailable, message: lang.failure(service, r) }),
                 Ok((id, name)) => {
                     let via = if wired { Via::Wired } else { Via::Best };
-                    match self.engine.command(Source::Cli, Command::Connect { device: id, service, via }, now()) {
+                    let command = Command::Connect { device: id, service, via };
+                    if command.opens_screen() {
+                        self.observe();
+                    }
+                    match self.engine.command(Source::Cli, command, now()) {
                         Ok(Ack::Started(request)) => {
                             self.requests.entry(request).or_default().push((name, service, reply));
                             return;
@@ -588,17 +608,14 @@ fn pick(s: &Snapshot, query: Option<&str>) -> Result<(String, String), Reply> {
     if s.devices.is_empty() {
         return Err(Reply::Error { code: ErrorCode::NoDevice, message: lang.t(T::CliNoDevice).into() });
     }
-    let ids = match query {
-        None => s.default_device.as_deref().into_iter().collect(),
-        Some(q) => {
-            let names: Vec<(&str, &str)> = s.devices.iter().map(|d| (d.config.id.as_str(), d.config.name.as_str())).collect();
-            match_name(&names, q)
-        }
+    let saved: Vec<&Device> = s.devices.iter().map(|d| &d.config).collect();
+    let found = match query {
+        None => saved.iter().filter(|d| Some(&d.id) == s.default_device.as_ref()).copied().collect(),
+        Some(q) => match_name(&saved, q),
     };
-    let name = |id: &str| s.devices.iter().find(|d| d.config.id == id).map(|d| d.config.name.clone()).unwrap_or_default();
-    match ids.as_slice() {
-        [id] => Ok(((*id).to_owned(), name(id))),
+    match found.as_slice() {
+        [d] => Ok((d.id.clone(), label(&saved, d))),
         [] => Err(Reply::Error { code: ErrorCode::NotFound, message: lang.not_found(query.unwrap_or_default()) }),
-        many => Err(Reply::Ambiguous { candidates: many.iter().map(|id| name(id)).collect(), lang }),
+        many => Err(Reply::Ambiguous { candidates: many.iter().map(|d| label(&saved, d)).collect(), lang }),
     }
 }

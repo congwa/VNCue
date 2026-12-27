@@ -4,6 +4,8 @@ use crate::handoff::{self, InvalidInput};
 use crate::model::{DeviceId, RoutePolicy, normalize_host};
 use serde::{Deserialize, Serialize};
 
+/// 偏好的格式版本。新增旧版读不懂的内容时必须加一，例如给选项增加新的取值：
+/// 旧版据此知道文件来自更新的版本，会原样保留。
 pub const SCHEMA: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,10 +276,16 @@ impl Prefs {
     }
 
     pub fn parse(text: &str) -> Result<Self, LoadError> {
-        let prefs: Prefs = serde_json::from_str(text).map_err(|_| LoadError::Corrupt)?;
-        if prefs.schema > SCHEMA {
+        /// 先只看版本。更新的版本写的其余内容不一定读得懂。
+        #[derive(Deserialize)]
+        struct Head {
+            #[serde(default)]
+            schema: u64,
+        }
+        if serde_json::from_str::<Head>(text).is_ok_and(|h| h.schema > SCHEMA.into()) {
             return Err(LoadError::Newer);
         }
+        let prefs: Prefs = serde_json::from_str(text).map_err(|_| LoadError::Corrupt)?;
         Ok(prefs.sanitized())
     }
 
@@ -315,6 +323,11 @@ mod tests {
         p.default_device = Some("d1".into());
         assert_eq!(Prefs::parse(&p.to_text()).unwrap(), p);
         assert_eq!(Prefs::parse(r#"{"schema":99}"#), Err(LoadError::Newer));
+        // 更新的版本可能有这里不认识的选项或结构，仍然不算损坏。
+        for text in [r#"{"schema":2,"settings":{"terminal":"someday"}}"#, r#"{"devices":{"d1":{}},"schema":99}"#] {
+            assert_eq!(Prefs::parse(text), Err(LoadError::Newer));
+        }
+        assert_eq!(Prefs::parse(r#"{"schema":1,"settings":{"terminal":"someday"}}"#), Err(LoadError::Corrupt));
         assert_eq!(Prefs::parse("{"), Err(LoadError::Corrupt));
     }
 

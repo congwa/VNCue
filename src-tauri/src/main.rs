@@ -72,6 +72,7 @@ fn main() {
             match event {
                 WindowEvent::CloseRequested { api, .. } if windows.close_requested() => api.prevent_close(),
                 WindowEvent::Destroyed => windows.destroyed(),
+                WindowEvent::Focused(true) => windows.focused(),
                 _ => {}
             }
         })
