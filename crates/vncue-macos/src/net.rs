@@ -3,7 +3,7 @@
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_system_configuration::{SCDynamicStore, SCDynamicStoreContext, SCNetworkInterface, SCPreferences};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::ptr::{NonNull, null_mut};
@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn IOBSDNameMatching(port: u32, options: u32, name: *const c_char) -> *const c_void;
     fn IOServiceGetMatchingService(port: u32, matching: *const c_void) -> IoObject;
     fn IORegistryEntryGetParentEntry(entry: IoObject, plane: *const c_char, parent: *mut IoObject) -> i32;
+    fn IORegistryEntryGetRegistryEntryID(entry: IoObject, id: *mut u64) -> i32;
     fn IOObjectGetClass(object: IoObject, name: *mut c_char) -> i32;
     fn IOObjectRelease(object: IoObject) -> i32;
     fn IORegistryEntryCreateCFProperty(entry: IoObject, key: &CFString, allocator: *const c_void, options: u32) -> *const CFType;
@@ -30,11 +31,37 @@ pub struct Ancestry {
     pub usb_vendor: Option<i64>,
 }
 
-fn ancestry(bsd_name: &str) -> Ancestry {
+/// 按系统登记的硬件编号记住查过的结果。同一个接口名和索引，睡眠唤醒后可能已经是另一次登记。
+#[derive(Default)]
+struct Hardware(HashMap<u64, Ancestry>);
+
+impl Hardware {
+    /// 硬件还没登记好时返回空结果，但不记住，下次再查。
+    fn get(&mut self, bsd_name: &str, seen: &mut HashSet<u64>) -> Ancestry {
+        let Ok(name) = CString::new(bsd_name) else { return Ancestry::default() };
+        let entry = unsafe { IOServiceGetMatchingService(0, IOBSDNameMatching(0, 0, name.as_ptr())) };
+        if entry == 0 {
+            return Ancestry::default();
+        }
+        let mut id = 0;
+        if unsafe { IORegistryEntryGetRegistryEntryID(entry, &mut id) } != 0 {
+            return ancestry(entry);
+        }
+        seen.insert(id);
+        if let Some(known) = self.0.get(&id) {
+            unsafe { IOObjectRelease(entry) };
+            return known.clone();
+        }
+        let found = ancestry(entry);
+        self.0.insert(id, found.clone());
+        found
+    }
+}
+
+/// 从接口向上读取。用完后释放 `entry`。
+fn ancestry(mut entry: IoObject) -> Ancestry {
     let mut out = Ancestry::default();
-    let Ok(name) = CString::new(bsd_name) else { return out };
     unsafe {
-        let mut entry = IOServiceGetMatchingService(0, IOBSDNameMatching(0, 0, name.as_ptr()));
         for _ in 0..24 {
             if entry == 0 {
                 break;
@@ -198,18 +225,14 @@ fn bridge_members(name: &str) -> Vec<String> {
 
 /// 当前全部可能通往另一台 Mac 的接口。
 pub fn snapshot() -> Vec<Iface> {
-    static HARDWARE: Mutex<Option<HashMap<(String, u32), Ancestry>>> = Mutex::new(None);
+    static HARDWARE: Mutex<Option<Hardware>> = Mutex::new(None);
     let raw = raw_interfaces();
     let kinds = system_kinds();
     let store = unsafe { SCDynamicStore::new(None, &CFString::from_static_str("VNCue"), None, null_mut()) };
     let mut cache = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_default();
-    // 接口消失后索引可能被别的硬件复用。
-    cache.retain(|(name, index), _| raw.get(name).is_some_and(|r| r.index == *index));
-    let mut hardware = |name: &str| {
-        let index = raw.get(name).map_or(0, |r| r.index);
-        cache.entry((name.to_owned(), index)).or_insert_with(|| ancestry(name)).clone()
-    };
+    let mut seen = HashSet::new();
+    let mut hardware = |name: &str| cache.get(name, &mut seen);
     let kind = |name: &str| match kinds.get(name) {
         Some(k) => *k,
         None if name.starts_with("bridge") => Kind::Bridge,
@@ -228,6 +251,8 @@ pub fn snapshot() -> Vec<Iface> {
         let link = classify(kind(name), &hardware(name), &members, &r.addrs, is_tunnel(name));
         out.push(Iface { index: r.index, name: name.clone(), link, active, addrs: r.addrs.clone() });
     }
+    // 已经移除的硬件不再记着。
+    cache.0.retain(|id, _| seen.contains(id));
     out
 }
 
@@ -354,6 +379,20 @@ mod tests {
         let tunnel = |a: &str| classify(Kind::Unknown, &Ancestry::default(), &[], &[a.parse().unwrap()].into(), true);
         assert_eq!(tunnel("100.101.2.3"), Link::Tailscale);
         assert_eq!(tunnel("10.8.0.2"), Link::Other);
+    }
+
+    #[test]
+    fn hardware_that_is_not_ready_is_looked_up_again() {
+        let (mut cache, mut seen) = (Hardware::default(), HashSet::new());
+        assert_eq!(cache.get("vncue-none0", &mut seen), Ancestry::default());
+        assert!(cache.0.is_empty() && seen.is_empty(), "查不到的不能记住");
+        // 虚拟机里可能没有带硬件信息的接口。
+        for name in raw_interfaces().keys() {
+            let first = cache.get(name, &mut seen);
+            assert_eq!(cache.get(name, &mut seen), first, "{name}");
+        }
+        assert_eq!(cache.0.keys().copied().collect::<HashSet<_>>(), seen);
+        assert!(cache.0.values().all(|a| !a.classes.is_empty()));
     }
 
     #[test]

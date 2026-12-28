@@ -20,6 +20,8 @@ use std::net::IpAddr;
 const SETTLE: Millis = 300;
 /// 唤醒后这段时间内出现的接口不算插线。
 const WAKE_QUIET: Millis = 10_000;
+/// 唤醒后线路和对方可能晚一点才就绪，这段时间内有线不通就尽快再测。
+const WAKE_RECOVER: Millis = 30_000;
 /// 插线后多久内允许自动打开。
 const PLUG_VALID: Millis = 30_000;
 /// 短时断开先等恢复。
@@ -505,6 +507,10 @@ impl Engine {
                 self.iface_gen.values_mut().for_each(|g| *g = generation);
                 self.probe_after = now + SETTLE;
                 self.want_tailnet(now + SETTLE);
+                // 睡眠期间的变化收不到通知，之前的记录和监听都不再可信。
+                if self.browsing {
+                    self.start_browse(now);
+                }
             }
             Event::Locked { locked } => self.locked = locked,
             Event::Facts { facts } => self.facts = *facts,
@@ -877,6 +883,12 @@ impl Engine {
     // ---- 网络 ----
 
     fn on_ifaces(&mut self, ifaces: Vec<Iface>, now: Millis) {
+        // 路由变化也会走到这里，即使接口本身没变，之前“路由不符”的结论也要重新核对。
+        let known = self.health.len();
+        self.health.retain(|_, h| h.last_error != Some(ProbeError::RouteMismatch));
+        if self.health.len() != known {
+            self.probe_after = now + SETTLE;
+        }
         let next: BTreeMap<u32, Iface> = ifaces.into_iter().map(|i| (i.index, i)).collect();
         if self.started && next == self.ifaces {
             return;
@@ -2115,6 +2127,7 @@ impl Engine {
         }
         let mut due: BTreeMap<Path, Millis> = BTreeMap::new();
         let fresh: HashSet<u32> = self.plugs.iter().filter(|p| p.genuine).map(|p| p.ifindex).collect();
+        let recovering = self.woke_at.is_some_and(|w| now < w + WAKE_RECOVER);
         // 插线后还没给这台设备下结论。
         let open = |id: &DeviceId, ifindex: u32| self.plugs.iter().any(|p| p.genuine && p.ifindex == ifindex && !p.done.contains(id));
         for device in &self.prefs.devices {
@@ -2135,7 +2148,11 @@ impl Engine {
                         Some((h, at)) if h.consecutive_oks() == 1 && fresh.contains(&path.ifindex) => at + 700,
                         Some((_, at)) if watched => at + 1_000,
                         Some((_, at)) if (waiting || urgent) && path.link.is_wired() && service == Service::Screen => at + 700,
-                        Some((h, at)) if service == Service::Screen && h.status() != Status::Up && open(&device.id, path.ifindex) => {
+                        Some((h, at))
+                            if service == Service::Screen
+                                && h.status() != Status::Up
+                                && (open(&device.id, path.ifindex) || recovering && path.link.is_wired()) =>
+                        {
                             at + RETRY_PLUGGED
                         }
                         Some((_, at)) if self.menu_open && service == Service::Screen => at + 3_000,

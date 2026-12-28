@@ -114,6 +114,14 @@ fn observe_power(handle: &runtime::Handle, tray: &std::sync::Arc<tray::Tray>) {
         Signal::Woke => {
             handle.event(Event::Woke);
             handle.event(Event::Ifaces { ifaces: vncue_macos::net::snapshot() });
+            // 刚唤醒时硬件可能还没登记好，之后不一定再有通知，补读几次。内容没变时不会有动作。
+            let handle = handle.clone();
+            async_runtime::spawn(async move {
+                for wait in [2, 3, 5, 10] {
+                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    handle.event(Event::Ifaces { ifaces: vncue_macos::net::snapshot() });
+                }
+            });
         }
         Signal::Locked(locked) => handle.event(Event::Locked { locked }),
         Signal::DisplayOptions => {
