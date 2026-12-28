@@ -1967,6 +1967,76 @@ fn a_mac_that_wakes_up_is_noticed_in_time() {
     }
 }
 
+/// 正在用有线，合盖睡眠后线一直插着。
+fn wired() -> Sim {
+    let mut s = one();
+    s.plug();
+    s.wire(0);
+    s.run(60_000);
+    assert_eq!(s.dev("d1").link, Some(Link::Usb));
+    s
+}
+
+#[test]
+fn waking_up_searches_again() {
+    let mut s = wired();
+    let browses = s.browses;
+    s.send(Event::Woke);
+    assert_eq!(s.browses, browses + 1);
+    // 睡眠期间对方换了地址，旧记录随新一轮查找清掉。
+    s.unreachable("169.254.2.1");
+    s.reachable("169.254.2.7", 1);
+    s.lost("我的 Mac mini", USB);
+    s.found("mac0.local", "我的 Mac mini", USB, "169.254.2.7");
+    s.run(2_000);
+    assert_eq!(s.dev("d1").link, Some(Link::Usb));
+
+    // 还没开始查找时，唤醒不会引出授权提示。
+    let mut s = Sim::new(Prefs::default());
+    s.send(Event::Woke);
+    assert_eq!(s.browses, 0);
+}
+
+#[test]
+fn a_wire_left_in_during_sleep_comes_back_quickly() {
+    for down in [3_000, 8_000, 20_000] {
+        let mut s = wired();
+        let (opened, notices) = (s.opened.len(), s.notices.len());
+        s.unreachable("169.254.2.1");
+        s.send(Event::Woke);
+        s.run(down);
+        assert_ne!(s.dev("d1").link, Some(Link::Usb));
+        s.reachable("169.254.2.1", 1);
+        s.run(5_000);
+        assert_eq!(s.dev("d1").link, Some(Link::Usb), "{down} 毫秒后线才恢复");
+        assert_eq!((s.opened.len(), s.notices.len()), (opened, notices), "唤醒不算插线");
+    }
+    // 一直不通时，过了这段时间就恢复平时的间隔。
+    let mut s = wired();
+    s.unreachable("169.254.2.1");
+    s.send(Event::Woke);
+    s.run(WAKE_RECOVER + 5_000);
+    let probes = s.probes;
+    s.run(60_000);
+    assert!(s.probes - probes <= 6, "{}", s.probes - probes);
+}
+
+#[test]
+fn a_route_that_moves_back_to_the_wire_is_noticed() {
+    let mut s = wired();
+    s.send(Event::Woke);
+    for service in Service::ALL {
+        s.net.insert((ip("169.254.2.1"), service.default_port()), Outcome::Err(ProbeError::RouteMismatch));
+    }
+    s.run(WAKE_RECOVER + 60_000);
+    assert_eq!(s.dev("d1").link, Some(Link::Wifi));
+    // 接口和地址都没变，只有系统路由变了。
+    s.reachable("169.254.2.1", 1);
+    s.plug();
+    s.run(1_000);
+    assert_eq!(s.dev("d1").link, Some(Link::Usb));
+}
+
 #[test]
 fn plugging_in_while_waiting_waits_the_full_time() {
     let mut s = Sim::with_devices(&["Mac mini"]);

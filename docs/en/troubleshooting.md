@@ -18,6 +18,7 @@ VNCue is not notarized by Apple. This normally doesn’t happen with the npm ver
 - A new link needs a moment to get an address. The dots in the icon light up while VNCue waits.
 - An open session does not change route. End it, then choose Switch to Wired.
 - If Diagnostics shows no cable, try one that carries data. Some cables only charge.
+- After sleep, a cable that stayed plugged in needs a few seconds to be recognized again. If Diagnostics still shows no cable after half a minute, search again. If that does not help, unplug the cable and plug it back in.
 - When the wait runs out, you can keep waiting or use Wi-Fi. Change the time in Settings › Advanced.
 
 ## Screen Sharing does not open
