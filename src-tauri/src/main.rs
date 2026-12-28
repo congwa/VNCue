@@ -125,7 +125,10 @@ fn observe_power(handle: &runtime::Handle, tray: &std::sync::Arc<tray::Tray>) {
                 }
             });
         }
-        Signal::Locked(locked) => handle.event(Event::Locked { locked }),
+        Signal::Locked(locked) => {
+            tray.set_locked(locked);
+            handle.event(Event::Locked { locked });
+        }
         Signal::DisplayOptions => {
             tray.motion_changed();
             handle.event(Event::Tick);

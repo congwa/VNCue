@@ -9,10 +9,10 @@ use muda::{CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuItem, PredefinedMen
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuDidBeginTrackingNotification,
-    NSMenuDidEndTrackingNotification, NSMenuItem, NSMenuItemBadge,
+    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
+    NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification, NSMenuItem, NSMenuItemBadge,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNotificationCenter, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNotificationCenter, NSSize, NSString};
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,11 +77,15 @@ pub struct Tray {
     shown: Mutex<Shown>,
     tracking: AtomicBool,
     reduce_motion: AtomicBool,
+    /// 锁屏时看不到菜单栏，动画暂停。
+    locked: AtomicBool,
 }
 
 thread_local! {
-    /// 当前菜单，只在主线程访问。
+    /// 当前菜单。这里的内容都只在主线程访问。
     static CURRENT: RefCell<Option<(Menu, Retained<NSMenu>)>> = const { RefCell::new(None) };
+    /// 当前状态的一轮画面，只生成一次，播放时直接切换。
+    static FRAMES: RefCell<Vec<Retained<NSImage>>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Tray {
@@ -96,6 +100,7 @@ impl Tray {
             shown: Mutex::default(),
             tracking: AtomicBool::new(false),
             reduce_motion: AtomicBool::new(vncue_macos::open::reduce_motion()),
+            locked: AtomicBool::new(false),
         });
         tray.observe(handle);
         Ok(tray)
@@ -107,13 +112,17 @@ impl Tray {
 
     pub fn motion_changed(&self) {
         self.reduce_motion.store(vncue_macos::open::reduce_motion(), Ordering::Relaxed);
-        self.lock().icon = None;
+    }
+
+    /// 下一次 [`Tray::apply`] 时生效。
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::Relaxed);
     }
 
     /// 菜单、图标和提示文字都来自同一份快照。
     pub fn apply(self: &Arc<Self>, s: &Snapshot) {
         let model = menu::build(s);
-        let moving = s.settings.icon_animation && !self.reduce_motion.load(Ordering::Relaxed);
+        let moving = s.settings.icon_animation && !self.reduce_motion.load(Ordering::Relaxed) && !self.locked.load(Ordering::Relaxed);
         let title = s.settings.menu_bar_latency.then_some(s.icon_latency_ms).flatten().map(|ms| format!(" {}", format_ms(ms)));
         let tooltip = menu::tooltip(s);
         let mut shown = self.lock();
@@ -150,29 +159,40 @@ impl Tray {
         }
     }
 
-    /// 静止的状态不创建计时器；动画结束后任务自行退出。
-    fn animate(&self, glyph: Glyph, moving: bool) -> Option<async_runtime::JoinHandle<()>> {
+    /// 每个状态都循环播放，直到状态改变。不播放时只显示静态图标，不创建计时器。
+    fn animate(self: &Arc<Self>, glyph: Glyph, moving: bool) -> Option<async_runtime::JoinHandle<()>> {
+        let frames = if moving { glyph::cycle(glyph) } else { vec![glyph::still(glyph)] };
         // 这里可能持有锁，所有主线程操作都只排队、不等待。
-        let icon = self.icon.clone();
-        let show = move |pixels: Vec<u8>| {
-            let icon = icon.clone();
-            on_main(move || drop(icon.set_icon_templated(Some(image(pixels)))));
-        };
-        let Some(motion) = glyph::motion(glyph).filter(|_| moving) else {
-            show(glyph::still(glyph));
+        let tray = self.clone();
+        on_main(move || {
+            FRAMES.set(frames.iter().map(|f| template(f)).collect());
+            tray.show(0);
+        });
+        if !moving {
             return None;
-        };
+        }
+        let tray = self.clone();
         Some(async_runtime::spawn(async move {
-            let mut clock = tokio::time::interval(motion.frame);
-            let mut n = 0;
+            let mut clock = tokio::time::interval(glyph::frame(glyph));
+            clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut n = 0_usize;
             loop {
                 clock.tick().await;
-                let Some(pixels) = glyph::frame(glyph, n) else { break };
-                show(pixels);
+                let tray = tray.clone();
+                on_main(move || tray.show(n));
                 n = n.wrapping_add(1);
             }
-            show(glyph::still(glyph));
         }))
+    }
+
+    /// 切到第 `n` 帧，超出一轮时从头循环。只在主线程调用。
+    fn show(&self, n: usize) {
+        self.with_button(move |button| {
+            let image = FRAMES.with_borrow(|frames| frames.get(n % frames.len().max(1)).cloned());
+            if image.is_some() {
+                button.setImage(image.as_deref());
+            }
+        });
     }
 
     fn with_button(&self, f: impl FnOnce(&objc2_app_kit::NSStatusBarButton) + Send + 'static) {
@@ -255,6 +275,24 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
 
 fn image(pixels: Vec<u8>) -> Image<'static> {
     Image::new_owned(pixels, glyph::WIDTH, glyph::HEIGHT)
+}
+
+/// 由系统配色的模板图片，尺寸与 [`image`] 一致。
+fn template(pixels: &[u8]) -> Retained<NSImage> {
+    let (w, h) = (glyph::WIDTH as isize, glyph::HEIGHT as isize);
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(glyph::POINTS.0 as f64, glyph::POINTS.1 as f64));
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), w, h, 8, 4, true, false, NSDeviceRGBColorSpace, w * 4, 32,
+        )
+    };
+    if let Some(rep) = rep {
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), rep.bitmapData(), pixels.len()) };
+        image.addRepresentation(&rep);
+    }
+    image.setTemplate(true);
+    image
 }
 
 fn same_shape(a: &[Entry], b: &[Entry]) -> bool {
@@ -355,6 +393,23 @@ mod tests {
 
     fn menu(label: &str, command: Command) -> Vec<Entry> {
         vec![Entry::Item(Item { label: label.into(), command: Some(command), ..Default::default() })]
+    }
+
+    #[test]
+    fn frames_reach_the_system_unchanged() {
+        for pixels in glyph::cycle(Glyph::Wired) {
+            let image = template(&pixels);
+            assert!(image.isTemplate());
+            assert_eq!((image.size().width, image.size().height), (32.0, 22.0));
+            // 让系统编码再解码一遍，核对它实际读到的画面。
+            let data = image.TIFFRepresentation().expect("图片有内容");
+            let read = NSBitmapImageRep::imageRepWithData(&data).expect("系统能解码");
+            for (i, pixel) in pixels.chunks(4).enumerate() {
+                let (x, y) = (i as isize % glyph::WIDTH as isize, i as isize / glyph::WIDTH as isize);
+                let alpha = read.colorAtX_y(x, y).expect("在画面内").alphaComponent();
+                assert!((alpha * 255.0 - f64::from(pixel[3])).abs() < 1.5, "({x}, {y})");
+            }
+        }
     }
 
     #[test]

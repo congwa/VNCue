@@ -18,15 +18,15 @@ With one saved Mac, the first menu item is the most useful thing to do now, such
 
 | Icon | Meaning |
 |---|---|
-| Solid line | Wired |
-| Dotted line | Wireless |
+| Solid line with a moving dot | Wired |
+| Three dots moving in a wave | Wireless |
 | Dots lighting up in turn | Identifying the link |
 | Blinking display | Opening |
-| Broken line, two blinks | Disconnected |
-| Dimmed | Offline |
-| Exclamation mark, three blinks | Needs attention |
+| Blinking broken line | Disconnected |
+| Dimmed, no line | Offline |
+| Blinking exclamation mark | Needs attention |
 
-The icon stays still when Reduce Motion is on in macOS. You can also turn off the animation in Settings › Advanced.
+The icon is always moving. It stays still when Reduce Motion is on in macOS. You can also turn off the animation in Settings › Advanced.
 
 ## Routes
 
