@@ -21,7 +21,7 @@ serde_json.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "signal", "sync", "time", "macros"] }
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 muda = "0.22"
 tauri-plugin-single-instance = "2.5"

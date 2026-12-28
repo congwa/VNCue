@@ -1,4 +1,4 @@
-//! 系统发来的退出请求：程序坞的“退出”、其他应用要求退出，以及注销、重启和关机。
+//! 从外面发来的退出请求：程序坞的“退出”、其他应用要求退出，注销、重启和关机，以及结束信号。
 //!
 //! tao 的应用委托没有处理 `applicationShouldTerminate:`，系统会直接结束应用。
 //! 这里给它补上，让这些请求和菜单里的退出走同一套流程。
@@ -13,6 +13,8 @@ use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 use std::cell::RefCell;
+use tauri::async_runtime;
+use tokio::signal::unix::{SignalKind, signal};
 
 /// 退出事件里说明原因的字段（`kAEQuitReason`）。只有注销、重启和关机时才有。
 const REASON: u32 = u32::from_be_bytes(*b"why?");
@@ -50,6 +52,19 @@ pub fn install(windows: Windows) {
     }
 }
 
+/// 收到结束信号（SIGTERM）时调用 `quit`，不再由系统直接结束。用 npm 更新和移除时会发送它。
+pub fn on_signal(quit: impl Fn() + Send + 'static) {
+    // 返回前就已登记，之后到的信号都能收到。
+    match async_runtime::block_on(async { signal(SignalKind::terminate()) }) {
+        Ok(mut signals) => drop(async_runtime::spawn(async move {
+            while signals.recv().await.is_some() {
+                quit();
+            }
+        })),
+        Err(error) => tracing::warn!(%error, "收到结束信号时不会先询问"),
+    }
+}
+
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> NSApplicationTerminateReply {
     let Some(windows) = WINDOWS.with_borrow(Clone::clone) else { return NSApplicationTerminateReply::TerminateNow };
     match windows.terminate(session_ending()) {
@@ -76,5 +91,23 @@ pub fn on_main_loop(f: impl Fn() + 'static + Send) {
 pub fn proceed() {
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn a_termination_signal_asks_to_quit_every_time() {
+        let (tx, rx) = mpsc::channel();
+        on_signal(move || tx.send(()).expect("还在等"));
+        // 询问时可能取消，之后再收到信号仍要处理。
+        for _ in 0..2 {
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            rx.recv_timeout(Duration::from_secs(5)).expect("没有收到结束信号");
+        }
     }
 }
