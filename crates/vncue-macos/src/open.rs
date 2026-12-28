@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSSavePanel, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_foundation::{NSArray, NSError, NSLocale, NSProcessInfo, NSString, NSURL};
+use std::cell::Cell;
 use std::sync::Mutex;
 use vncue_core::model::Service;
 
@@ -94,23 +95,24 @@ pub fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-/// 由用户选择位置后保存一份文本。须在主线程调用。
-pub fn save_text(name: &str, text: String) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+/// 由用户选择位置后保存一份文本，结束时告诉 `done` 有没有出错。用户取消不算出错。须在主线程调用。
+pub fn save_text(name: &str, text: String, done: impl FnOnce(bool) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return done(false) };
     let panel = NSSavePanel::savePanel(mtm);
     panel.setNameFieldStringValue(&NSString::from_str(name));
     let target = panel.clone();
+    let done = Cell::new(Some(done));
     let block = RcBlock::new(move |response: NSModalResponse| {
-        if response != NSModalResponseOK {
-            return;
-        }
-        if let Some(path) = target.URL().and_then(|u| u.path())
-            && let Err(e) = std::fs::write(path.to_string(), &text)
-        {
-            tracing::warn!(kind = ?e.kind(), "诊断没有保存");
+        let ok = response != NSModalResponseOK || target.URL().and_then(|u| u.path()).is_some_and(|p| write(&p.to_string(), &text));
+        if let Some(done) = done.take() {
+            done(ok);
         }
     });
     panel.beginWithCompletionHandler(&block);
+}
+
+fn write(path: &str, text: &str) -> bool {
+    std::fs::write(path, text).inspect_err(|e| tracing::warn!(kind = ?e.kind(), "文件没有保存")).is_ok()
 }
 
 pub fn prefers_chinese() -> bool {
@@ -121,4 +123,21 @@ pub fn prefers_chinese() -> bool {
 pub fn system() -> String {
     let v = NSProcessInfo::processInfo().operatingSystemVersion();
     format!("macOS {}.{} {}", v.majorVersion, v.minorVersion, std::env::consts::ARCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_was_not_written_is_reported() {
+        let dir = std::env::temp_dir().join(format!("vncue-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        assert!(write(&at("ok.txt"), "内容"));
+        assert_eq!(std::fs::read_to_string(at("ok.txt")).unwrap(), "内容");
+        // 文件夹已经不在了，例如外接磁盘刚断开。
+        assert!(!write(&at("gone/x.txt"), "内容"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

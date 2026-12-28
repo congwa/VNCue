@@ -102,6 +102,11 @@ export function demoBridge(name: string): Fake {
     },
     async saveReport(full) {
       fake.calls.push(`save:${full}`);
+      if (fake.fail) {
+        const error = fake.fail;
+        fake.fail = null;
+        throw error;
+      }
     },
     async setDirty(dirty) {
       fake.calls.push(`dirty:${dirty}`);

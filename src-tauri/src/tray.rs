@@ -31,12 +31,45 @@ const REBUILD_DELAY: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 struct Shown {
+    /// 正在显示的菜单。
     model: Vec<Entry>,
+    /// 等着换上的菜单。
     waiting: Option<Vec<Entry>>,
     icon: Option<(Glyph, bool)>,
     title: Option<String>,
     tooltip: String,
     animation: Option<async_runtime::JoinHandle<()>>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Nothing,
+    /// 菜单正展开着，条目和动作都没变，原位更新文字。
+    Decorate,
+    Replace,
+}
+
+impl Shown {
+    /// 收到新的菜单内容。`open` 表示菜单正展开着。
+    fn receive(&mut self, model: &[Entry], open: bool) -> Next {
+        if self.waiting.as_deref().unwrap_or(&self.model) == model {
+            return Next::Nothing;
+        }
+        if open && same_shape(&self.model, model) {
+            self.model = model.to_vec();
+            self.waiting = None;
+            return Next::Decorate;
+        }
+        self.waiting = Some(model.to_vec());
+        if open { Next::Nothing } else { Next::Replace }
+    }
+
+    /// 取出等着换上的菜单。展开期间不取，等收起后再换。
+    fn take(&mut self, open: bool) -> Option<Vec<Entry>> {
+        let next = self.waiting.take_if(|_| !open)?;
+        self.model = next.clone();
+        Some(next)
+    }
 }
 
 pub struct Tray {
@@ -107,21 +140,12 @@ impl Tray {
                 });
             });
         }
-        if shown.waiting.as_ref().unwrap_or(&shown.model) != &model {
-            if self.tracking.load(Ordering::Acquire) {
-                // 条目和动作都没变时原位更新文字，否则等菜单收起。
-                if same_shape(&shown.model, &model) {
-                    shown.model = model.clone();
-                    shown.waiting = None;
-                    on_main(move || CURRENT.with_borrow(|c| c.iter().for_each(|(_, ns)| decorate(ns, &model))));
-                } else {
-                    shown.waiting = Some(model);
-                }
-            } else {
-                shown.model = model.clone();
-                shown.waiting = None;
+        match shown.receive(&model, self.tracking.load(Ordering::Acquire)) {
+            Next::Nothing => {}
+            Next::Decorate => on_main(move || CURRENT.with_borrow(|c| c.iter().for_each(|(_, ns)| decorate(ns, &model)))),
+            Next::Replace => {
                 let tray = self.clone();
-                on_main(move || tray.install(&model));
+                on_main(move || tray.replace());
             }
         }
     }
@@ -159,6 +183,15 @@ impl Tray {
         });
     }
 
+    /// 换上等着的菜单。排队期间菜单可能刚展开，这时换掉会让它突然收起，所以留到收起后。
+    fn replace(&self) {
+        let next = self.lock().take(self.tracking.load(Ordering::Acquire));
+        if let Some(model) = next {
+            self.install(&model);
+        }
+    }
+
+    /// 只在菜单收起时、在主线程调用。
     fn install(&self, model: &[Entry]) {
         let model = model.to_vec();
         let _ = self.icon.with_inner_tray_icon(move |inner| {
@@ -170,7 +203,8 @@ impl Tray {
             if let Some(item) = inner.ns_status_item() {
                 item.setMenu(Some(&ns));
             }
-            CURRENT.with_borrow_mut(|c| *c = Some((menu, ns)));
+            // 旧菜单在取用结束后才释放，释放时可能触发菜单通知。
+            drop(CURRENT.replace(Some((menu, ns))));
         });
     }
 
@@ -206,12 +240,10 @@ impl Tray {
         if self.tracking.load(Ordering::Acquire) {
             return;
         }
+        // 没有新内容也重装一次：点过的勾选项会自行切换，要恢复成实际的状态。
         let model = {
             let mut shown = self.lock();
-            if let Some(next) = shown.waiting.take() {
-                shown.model = next;
-            }
-            shown.model.clone()
+            shown.take(false).unwrap_or_else(|| shown.model.clone())
         };
         self.install(&model);
     }
@@ -314,4 +346,37 @@ fn dress(ns: &NSMenuItem, item: &Item, _: MainThreadMarker) {
         .filter(|b| !b.is_empty())
         .map(|b| NSMenuItemBadge::initWithString(NSMenuItemBadge::alloc(), &NSString::from_str(b)));
     ns.setBadge(badge.as_deref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vncue_core::command::Command;
+
+    fn menu(label: &str, command: Command) -> Vec<Entry> {
+        vec![Entry::Item(Item { label: label.into(), command: Some(command), ..Default::default() })]
+    }
+
+    #[test]
+    fn an_open_menu_is_never_replaced() {
+        let (old, new) = (menu("退出", Command::Quit), menu("重新查找", Command::Refresh));
+        let mut s = Shown::default();
+        assert_eq!(s.receive(&old, false), Next::Replace);
+        assert_eq!(s.take(false), Some(old.clone()));
+
+        // 排队等着替换时，用户刚好点开了菜单。
+        assert_eq!(s.receive(&new, false), Next::Replace);
+        assert_eq!(s.take(true), None);
+        assert_eq!(s.model, old, "记录的仍是正在显示的那份");
+        assert_eq!(s.receive(&new, true), Next::Nothing);
+        // 又变回原来的条目时，在展开的菜单上直接更新文字。
+        let renamed = menu("退出 VNCue", Command::Quit);
+        assert_eq!(s.receive(&renamed, true), Next::Decorate);
+        assert_eq!((&s.model, &s.waiting), (&renamed, &None));
+
+        // 收起后换上最新的一份，只换一次。
+        assert_eq!(s.receive(&new, true), Next::Nothing);
+        assert_eq!(s.take(false), Some(new.clone()));
+        assert_eq!((s.take(false), s.receive(&new, false)), (None, Next::Nothing));
+    }
 }

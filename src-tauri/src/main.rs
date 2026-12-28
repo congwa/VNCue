@@ -85,6 +85,8 @@ fn main() {
             let windows = window::Windows::new(&app, handle.clone(), dir.clone());
             app.manage(windows.clone());
             terminate::install(windows.clone());
+            let leaving = windows.clone();
+            terminate::on_signal(move || leaving.quit());
             let tray = tray::Tray::new(&app, handle.clone())?;
             observe_power(&handle, &tray);
             let parts = runtime::Parts { app, handle: handle.clone(), store, prefs, tray, windows };
