@@ -318,6 +318,16 @@ describe("诊断与导出", () => {
     expect(await screen.findByText(/169\.254\.10\.2/)).toBeTruthy();
     await user.click(button("存储…"));
     expect(fake.calls).toContain("save:true");
+    expect(screen.queryByText("没有保存成功")).toBeNull();
+  });
+
+  it("诊断文件没有保存成功时提示", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("诊断"));
+    await user.click(button("导出诊断"));
+    fake.fail = { type: "saveFailed" };
+    await user.click(button("存储…"));
+    expect(await screen.findByText("没有保存成功")).toBeTruthy();
   });
 });
 

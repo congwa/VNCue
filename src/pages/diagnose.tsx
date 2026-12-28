@@ -11,9 +11,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { labelOf } from "@/lib/actions";
-import { bridge } from "@/lib/bridge";
+import { asCommandError, bridge } from "@/lib/bridge";
 import type { Command, DeviceView, Diagnosis, Service } from "@/lib/contract";
-import { failureText, linkName, serviceName } from "@/lib/i18n";
+import { errorText, failureText, linkName, serviceName } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
 import { useLang, useT } from "@/lib/text";
 import { useUi } from "@/lib/ui";
@@ -214,6 +214,8 @@ export function DetailsPage({ d }: { d: DeviceView }) {
 
 function ExportSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useT();
+  const lang = useLang();
+  const tell = useUi((u) => u.tell);
   const id = useId();
   const [full, setFull] = useState(false);
   const [text, setText] = useState("");
@@ -242,7 +244,9 @@ function ExportSheet({ open, onClose }: { open: boolean; onClose: () => void }) 
           <Button
             onClick={() => {
               onClose();
-              void bridge().saveReport(full);
+              void bridge()
+                .saveReport(full)
+                .catch((e) => tell(errorText(lang, asCommandError(e)), true));
             }}
           >
             {t.store}

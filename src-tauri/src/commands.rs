@@ -5,6 +5,7 @@ use crate::tray::on_main;
 use crate::window::{LABEL, Windows};
 use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
+use tokio::sync::oneshot;
 use vncue_core::command::{Command, CommandError, Page, Source};
 use vncue_core::model::DeviceId;
 use vncue_core::view::{Push, PushBody};
@@ -44,12 +45,18 @@ pub async fn report(window: WebviewWindow, handle: State<'_, Handle>, full: bool
     Ok(handle.report(full).await)
 }
 
+/// 用户选好位置并写完，或取消后才返回。
 #[tauri::command]
 pub async fn save_report(window: WebviewWindow, handle: State<'_, Handle>, full: bool) -> Result<()> {
     check(&window)?;
     let text = handle.report(full).await;
-    on_main(move || vncue_macos::open::save_text("VNCue-diagnostics.txt", text));
-    Ok(())
+    let (tx, rx) = oneshot::channel();
+    on_main(move || {
+        vncue_macos::open::save_text("VNCue-diagnostics.txt", text, |ok| {
+            let _ = tx.send(ok);
+        });
+    });
+    if rx.await.unwrap_or(false) { Ok(()) } else { Err(CommandError::SaveFailed) }
 }
 
 #[tauri::command]
