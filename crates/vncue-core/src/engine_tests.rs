@@ -576,6 +576,163 @@ fn manual_hosts_are_checked_and_not_duplicated() {
     assert_eq!(s.cmd(add("Mini.local.")), Err(CommandError::AlreadyAdded));
 }
 
+const AT: &str = "192.168.1.20";
+
+/// 附近有一台 Mac，广播里的主机名是 `mac0.local`。
+fn nearby() -> Sim {
+    let mut s = Sim::new(Prefs::default());
+    s.ifaces(vec![wifi()]);
+    s.reachable(AT, 40);
+    s
+}
+
+fn by_ip(s: &mut Sim) -> Result<Ack, CommandError> {
+    let r = s.cmd(Command::AddManual { host: AT.into(), name: String::new() });
+    s.send(Event::HostAddrs { host: AT.into(), addrs: [(WIFI, ip(AT))].into() });
+    r
+}
+
+fn hosts(s: &Sim) -> Vec<String> {
+    s.e.prefs().devices[0].hosts.clone()
+}
+
+#[test]
+fn a_nearby_mac_added_by_address_keeps_its_name_instead() {
+    let mut s = nearby();
+    s.found("mac0.local", "Mac mini", WIFI, AT);
+    by_ip(&mut s).unwrap();
+    let d = s.e.prefs().devices[0].clone();
+    assert_eq!((d.name.as_str(), d.hosts, d.instance.as_deref()), ("Mac mini", vec!["mac0.local".into()], Some("Mac mini")));
+    assert_eq!(by_ip(&mut s), Err(CommandError::AlreadyAdded));
+    // 换了 IP，仍然连得上。
+    s.run(5_000);
+    s.lost("Mac mini", WIFI);
+    s.unreachable(AT);
+    s.reachable("192.168.1.99", 40);
+    s.found("mac0.local", "Mac mini", WIFI, "192.168.1.99");
+    s.run(HANDOFF_LIMIT + 5_000);
+    s.screen("d1", Via::Best);
+    s.run(3_000);
+    assert_eq!(s.opened.last().unwrap(), "vnc://192.168.1.99");
+}
+
+#[test]
+fn a_mac_added_by_address_learns_its_name_once_connected() {
+    // 添加时还没找到，连上以后广播才到。
+    let mut s = nearby();
+    by_ip(&mut s).unwrap();
+    s.run(3_000);
+    assert_eq!((s.opened.len(), hosts(&s)), (1, vec![AT.to_string()]));
+    s.found("mac0.local", "Mac mini", WIFI, AT);
+    assert_eq!(hosts(&s), ["mac0.local"]);
+    let d = &s.e.prefs().devices[0];
+    assert_eq!((d.name.as_str(), d.rev), (AT, 0), "名称是用户的，也不影响正在编辑的内容");
+
+    // 只是附近出现，没有连上过，不能认定是它。
+    let mut s = nearby();
+    s.unreachable(AT);
+    by_ip(&mut s).unwrap();
+    s.run(30_000);
+    s.found("mac0.local", "Mac mini", WIFI, AT);
+    s.run(5_000);
+    assert!(s.opened.is_empty() && hosts(&s) == [AT]);
+}
+
+#[test]
+fn an_address_that_could_be_two_macs_is_kept() {
+    let mut s = nearby();
+    s.found("mac0.local", "Mac mini", WIFI, AT);
+    s.found("mac1.local", "Studio", WIFI, AT);
+    by_ip(&mut s).unwrap();
+    s.run(5_000);
+    assert_eq!((s.opened.len(), hosts(&s)), (1, vec![AT.to_string()]));
+}
+
+#[test]
+fn the_first_connection_saves_the_fingerprint() {
+    let mut s = one();
+    s.fingerprint = Some(fp("a"));
+    s.run(5_000);
+    assert_eq!(s.scans, 0, "没有连接时不读");
+    s.screen("d1", Via::Best);
+    s.run(3_000);
+    let d = &s.e.prefs().devices[0];
+    assert_eq!((d.ssh_fingerprint.clone(), d.rev, s.scans), (Some(fp("a")), 0, 1));
+    assert_eq!(s.saved.lock().unwrap().last().unwrap().devices[0].ssh_fingerprint, Some(fp("a")), "重启后仍然有效");
+
+    // 以后读到不同的，也不替换。
+    s.fingerprint = Some(fp("b"));
+    s.run(HANDOFF_LIMIT + 5_000);
+    s.screen("d1", Via::Best);
+    s.run(3_000);
+    assert_eq!((s.e.prefs().devices[0].ssh_fingerprint.clone(), s.scans), (Some(fp("a")), 1));
+
+    // 断开期间改成完全不同的名称，靠指纹认回。
+    s.fingerprint = Some(fp("a"));
+    s.run(HANDOFF_LIMIT + 5_000);
+    s.lost("我的 Mac mini", WIFI);
+    s.unreachable(AT);
+    s.reachable("192.168.1.77", 40);
+    s.found("studio.local", "Studio", WIFI, "192.168.1.77");
+    s.run(30_000);
+    assert_eq!(hosts(&s), ["studio.local"]);
+    assert_eq!(s.dev("d1").config.name, "我的 Mac mini");
+}
+
+#[test]
+fn a_fingerprint_that_cannot_be_read_or_saved_is_tried_next_time() {
+    let mut s = one();
+    let open = |s: &mut Sim| {
+        s.run(HANDOFF_LIMIT + 5_000);
+        s.screen("d1", Via::Best);
+        s.run(3_000);
+        s.e.prefs().devices[0].ssh_fingerprint.clone()
+    };
+    // 对方没打开远程登录，不影响打开屏幕共享。
+    assert_eq!(open(&mut s), None);
+    assert_eq!(s.opened.len(), 1);
+    s.fingerprint = Some(fp("a"));
+    s.disk_ok.store(false, Ordering::Relaxed);
+    assert_eq!(open(&mut s), None);
+    s.disk_ok.store(true, Ordering::Relaxed);
+    assert_eq!(open(&mut s), Some(fp("a")));
+}
+
+#[test]
+fn an_old_address_with_another_mac_behind_it_is_noticed() {
+    // 只记了 IP，也保存过指纹。
+    let start = |found: &str| {
+        let mut prefs = Prefs::default();
+        push_device(
+            &mut prefs,
+            Device { name: "Mac".into(), hosts: vec![AT.into()], ssh_fingerprint: Some(fp("a")), ..Default::default() },
+        );
+        let mut s = Sim::new(prefs);
+        s.ifaces(vec![wifi()]);
+        s.reachable(AT, 40);
+        s.send(Event::HostAddrs { host: AT.into(), addrs: [(WIFI, ip(AT))].into() });
+        s.found("mac0.local", "Mac mini", WIFI, AT);
+        s.run(5_000);
+        s.fingerprint = Some(fp(found));
+        s.screen("d1", Via::Best);
+        s.run(3_000);
+        s
+    };
+    assert_eq!(hosts(&start("a")), ["mac0.local"], "核对一致才补主机名");
+    let s = start("b");
+    assert_eq!(hosts(&s), [AT]);
+    assert_eq!(s.dev("d1").changed_fingerprint, Some(fp("b")));
+}
+
+#[test]
+fn a_fingerprint_the_user_is_checking_is_left_to_the_user() {
+    let mut s = one();
+    s.fingerprint = Some(fp("a"));
+    s.cmd(Command::ScanFingerprint { device: "d1".into() }).unwrap();
+    s.run(3_000);
+    assert_eq!(s.e.prefs().devices[0].ssh_fingerprint, None);
+}
+
 #[test]
 fn a_tailscale_node_is_matched_only_when_it_is_certain() {
     let node =
