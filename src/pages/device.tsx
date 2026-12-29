@@ -4,6 +4,7 @@ import { FingerprintDialog } from "@/components/dialogs";
 import { Icon, type IconName } from "@/components/icon";
 import { Group, Row, RowButton, Screen } from "@/components/layout";
 import { GlyphIcon, Hero, statusText } from "@/components/link-art";
+import { TunnelRow } from "@/components/tunnel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { primaryText, secondaryText } from "@/lib/actions";
@@ -92,6 +93,7 @@ export function DevicePage({ d }: { d: DeviceView }) {
           )}
           <Switch aria-label={t.autoOpen} checked={d.config.autoOpen} onCheckedChange={(on) => void run({ type: "setAutoOpen", device: id, on })} />
         </Row>
+        <TunnelRow d={d} />
         {s.devices.length > 1 && (
           <Row icon="star" title={t.setDefault}>
             <Switch aria-label={t.setDefault} checked={d.isDefault} disabled={d.isDefault} onCheckedChange={() => void run({ type: "setDefault", device: id })} />

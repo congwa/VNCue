@@ -146,6 +146,12 @@ impl Sim {
                     self.ports.push(port);
                     self.pending.push_back((self.now + 80, Event::Fingerprint { device, spot, fingerprint: self.fingerprint.clone() }));
                 }
+                Effect::Tunnel(TunnelEffect::Find { device, host, spot, proof, .. }) => {
+                    let same = self.fingerprint.clone().map(|f| proof == Proof::Fingerprint(f));
+                    let fingerprint = self.fingerprint.clone().filter(|_| same == Some(true));
+                    let event = TunnelEvent::Checked { device, host, spot, same, fingerprint };
+                    self.pending.push_back((self.now + 80, Event::Tunnel { event }));
+                }
                 Effect::RefreshTailnet => {
                     self.tail_reads += 1;
                     if let Some(state) = self.tailnet.clone() {
@@ -2907,3 +2913,6 @@ fn macs_with_the_same_name_can_be_told_apart() {
     s.cmd(Command::Rename { device: "d2".into(), name: "工作室".into() }).unwrap();
     assert_eq!(s.labels()[..2], ["Mac mini", "工作室"]);
 }
+
+#[path = "engine_tunnel_tests.rs"]
+mod tunnel;

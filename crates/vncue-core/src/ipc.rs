@@ -2,6 +2,9 @@
 
 use crate::model::Service;
 use crate::prefs::Device;
+use crate::tunnel::{TunnelProblem, TunnelState};
+use crate::tunnel_wire::Card;
+use crate::view::OfferView;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL: u32 = 1;
@@ -19,8 +22,22 @@ pub struct Request {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum Action {
     Status,
-    Connect { service: Service, device: Option<String>, wired: bool, print_only: bool },
-    Diagnose { device: Option<String> },
+    Connect {
+        service: Service,
+        device: Option<String>,
+        wired: bool,
+        print_only: bool,
+    },
+    Diagnose {
+        device: Option<String>,
+    },
+    Tunnel {
+        device: Option<String>,
+    },
+    /// 只由配对流程经 SSH 调用。
+    Pair {
+        card: Box<Card>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +70,13 @@ pub enum Reply {
         reason: String,
         lang: crate::text::Lang,
     },
+    Tunnels {
+        devices: Vec<TunnelLine>,
+        lang: crate::text::Lang,
+    },
+    Paired {
+        card: Box<Card>,
+    },
     /// 名称匹配到多台。
     Ambiguous {
         candidates: Vec<String>,
@@ -62,6 +86,16 @@ pub enum Reply {
         code: ErrorCode,
         message: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelLine {
+    pub name: String,
+    pub state: TunnelState,
+    pub problem: Option<TunnelProblem>,
+    pub link: Option<crate::model::Link>,
+    pub offers: Vec<OfferView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

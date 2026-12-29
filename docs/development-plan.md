@@ -214,7 +214,7 @@
 | 动作 | 交接规则 | 错误与恢复 |
 |---|---|---|
 | 屏幕共享 | 用 NSWorkspace 将经过校验的 vnc 地址定向交给苹果屏幕共享。用户在系统选择标准或高性能模式、输入目标 Mac 的登录凭据 | 当前应用启动失败提供重试及复制主机地址。高性能不可用时建议改用标准，不能假设 TCP 5900 通就能传输高性能画面 |
-| SSH | 使用系统终端的 ssh URL 或经验证的终端适配器。默认使用系统 OpenSSH 主机验证。支持复制当前地址和登录命令 | 遇到主机指纹冲突停止，由用户核对。禁止覆盖 `known_hosts`、关闭校验或自动执行远端命令。未验证的其他终端提供复制入口 |
+| SSH | 使用系统终端的 ssh URL 或经验证的终端适配器。默认使用系统 OpenSSH 主机验证。支持复制当前地址和登录命令 | 遇到主机指纹冲突停止，由用户核对。禁止覆盖 `known_hosts`、关闭校验或自动执行远端命令。只有[双向隧道](tunnel-plan.md)例外：用户点“配对”后执行检查、安装、启动和 `vncue pair` 这几条固定命令，配对后运行由接收方固定的 `vncue tunnel-agent`。未验证的其他终端提供复制入口 |
 | Finder | 打开 smb 地址。可选择共享名。没有共享名时交给访达列出可访问共享。名称逐段编码 | 未共享、权限不足、共享已挂载等由访达反馈。提供重试和复制地址，不强制卸载旧挂载 |
 
 依据 [NSWorkspace 打开应用](https://developer.apple.com/documentation/appkit/nsworkspace/open%28_%3Aconfiguration%3Acompletionhandler%3A%29)、[苹果屏幕共享模式](https://support.apple.com/zh-cn/guide/mac-help/mchl1883115d/27/mac/27)、[远程登录](https://support.apple.com/zh-cn/guide/mac-help/mchlp1066/27/mac/27) 和 [Finder 共享地址](https://support.apple.com/zh-cn/guide/mac-help/mchlp3015/27/mac/27)。高性能每台 Mac 同时只允许一个会话，依赖双向 UDP 5900–5902。已有会话时显示切换提示。需要先退出旧会话时明确告知，不自动关闭。
@@ -226,7 +226,7 @@
 - 发现、选路和设备管理均在本机完成，无遥测。正常使用无需读取远程画面、录屏、辅助功能、管理员密码或修改路由、DNS 和网络服务顺序。
 - 按 [Tauri 能力控制](https://v2.tauri.app/security/capabilities/) 将权限限定到加载本地资源的管理窗口。自定义命令默认对应用内所有窗口开放，须通过 `AppManifest::commands` 纳入权限管理，并在 Rust 端校验来源、目标和参数。内容安全策略限制脚本与网络来源，禁止加载远程页面，不向 React 授予任意文件、Shell 或 URL 打开权限。
 - 根据 [Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy) 配置用途描述与使用的 Bonjour 类型。使用签名应用验证首次授权、拒绝、重新开启和升级。拒绝时提供设置入口，不绕过系统限制。
-- 不存储登录密码、私钥或令牌。仅保存用户选择的偏好和必要的信任记录。移除设备同步清理关联数据，不动系统钥匙串中其他应用保存的密码。
+- 不存储登录密码、用户的私钥或令牌，只保存为配对生成的隧道专用密钥。仅保存用户选择的偏好和必要的信任记录。移除设备同步清理关联数据，不动系统钥匙串中其他应用保存的密码。
 - 所有网络输入按不可信数据处理。主机名、地址、端口、用户名和共享名严格解析。限制服务类型和 URL 协议，不让 Bonjour TXT 字段指定可执行程序或命令。诊断默认隐藏用户名、完整地址和设备名，用户主动导出时可预览。
 - 使用 [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp) 管理可关闭的登录项。退出应用不终止正在使用的系统会话。
 - 更新只在用户主动检查时访问配置的 HTTPS 发布地址。由 Rust 调用 [Tauri 更新插件](https://v2.tauri.app/plugin/updater/)校验更新包签名，安装前处理未保存的编辑并征得确认。更新签名与 Apple Developer ID 签名、公证分别管理。未配置可信更新源和公钥时禁用在线安装，提供手动升级说明。签名不符或下载中断须保留可用版本。

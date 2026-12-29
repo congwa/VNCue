@@ -2,6 +2,7 @@
 
 use crate::model::{Link, Service};
 use crate::select::Reason;
+use crate::tunnel::{TunnelProblem, TunnelState};
 use crate::view::FailReason;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +85,16 @@ texts! {
     SelectAll: "全选", "Select All";
     Window: "窗口", "Window";
     Minimize: "最小化", "Minimize";
+    Tunnel: "隧道", "Tunnel";
+    PairTerminal: "正在登录另一台 Mac，用来与 VNCue 配对。密码只交给系统的 ssh，VNCue 看不到。", "Signing in to the other Mac to pair it with VNCue. Your password goes only to ssh; VNCue never sees it.";
+    TunnelOff: "已关闭", "Off";
+    TunnelWaiting: "等待连接", "Waiting";
+    TunnelConnecting: "正在连接", "Connecting";
+    TunnelUp: "已连通", "Connected";
+    TunnelSwitching: "正在换线路", "Switching Routes";
+    TunnelBackoff: "稍后重试", "Retrying Soon";
+    TunnelNothing: "对方没有开放服务", "Nothing Shared by the Other Mac";
+    TunnelNone: "还没有配对的设备。在 VNCue 的设备页点“配对”。", "No paired Macs yet. Click Pair on a Mac’s page in VNCue.";
     CloseWindow: "关闭窗口", "Close Window";
 }
 
@@ -256,6 +267,45 @@ impl Lang {
                 FailReason::IdentityChanged => "The SSH fingerprint doesn’t match the saved one".into(),
                 FailReason::Canceled => "Canceled".into(),
             },
+        }
+    }
+
+    pub fn tunnel_state(self, state: TunnelState) -> &'static str {
+        self.t(match state {
+            TunnelState::Off => T::TunnelOff,
+            TunnelState::Waiting => T::TunnelWaiting,
+            TunnelState::Connecting => T::TunnelConnecting,
+            TunnelState::Up => T::TunnelUp,
+            TunnelState::Switching => T::TunnelSwitching,
+            TunnelState::Backoff => T::TunnelBackoff,
+            TunnelState::Blocked => T::NeedsAttention,
+        })
+    }
+
+    pub fn tunnel_problem(self, problem: TunnelProblem) -> &'static str {
+        match (self, problem) {
+            (Lang::Zh, TunnelProblem::HostKey) => "对方的主机公钥和配对时不同。确认是同一台 Mac 后重新配对",
+            (Lang::En, TunnelProblem::HostKey) => "The other Mac’s host key has changed. Make sure it’s the same Mac, then pair again",
+            (Lang::Zh, TunnelProblem::Denied) => "配对已失效，请重新配对",
+            (Lang::En, TunnelProblem::Denied) => "The pairing is no longer valid. Pair again",
+            (Lang::Zh, TunnelProblem::Version) => "两台 Mac 上的 VNCue 版本不兼容，请都更新到最新版",
+            (Lang::En, TunnelProblem::Version) => "The VNCue versions aren’t compatible. Update both Macs",
+            (Lang::Zh, TunnelProblem::LoginOff) => "两台都没有打开远程登录，在任意一台打开即可",
+            (Lang::En, TunnelProblem::LoginOff) => "Remote Login is off on both Macs. Turn it on for either one",
+        }
+    }
+
+    pub fn paired(self, name: &str) -> String {
+        match self {
+            Lang::Zh => format!("{name} 已与这台 Mac 配对"),
+            Lang::En => format!("{name} is now paired with this Mac"),
+        }
+    }
+
+    pub fn port_taken(self, port: u16) -> String {
+        match self {
+            Lang::Zh => format!("端口 {port} 换成了别的程序，已停止向对方开放"),
+            Lang::En => format!("Another program is using port {port}, so it’s no longer shared"),
         }
     }
 

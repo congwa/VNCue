@@ -1,6 +1,6 @@
 //! 终端里的排版。名称按显示宽度对齐，中文占两列。
 
-use vncue_core::ipc::{Check, StatusLine};
+use vncue_core::ipc::{Check, StatusLine, TunnelLine};
 use vncue_core::text::{Lang, T, format_ms};
 use vncue_core::view::Glyph;
 
@@ -64,6 +64,21 @@ pub fn status(devices: &[StatusLine], lang: Lang, color: bool) -> String {
         let line = format!("{on}{}{off}  {}  {}  {on}{}{off}", picture(d.state), pad(name, name_width), pad(&value, 27), "▇".repeat(bar));
         out.push_str(line.trim_end());
         out.push('\n');
+    }
+    out
+}
+
+pub fn tunnels(devices: &[TunnelLine], lang: Lang) -> String {
+    let offers = || devices.iter().flat_map(|d| &d.offers);
+    let name_width = offers().map(|o| width(&o.name)).max().unwrap_or(0);
+    let mut out = String::new();
+    for d in devices {
+        let state = d.problem.map_or_else(|| lang.tunnel_state(d.state), |p| lang.tunnel_problem(p));
+        let link = d.link.map(|l| format!("  {}", lang.link(l))).unwrap_or_default();
+        out.push_str(&format!("{}  {state}{link}\n", d.name));
+        for o in &d.offers {
+            out.push_str(&format!("  {}  {}\n", pad(&o.name, name_width), o.address.as_deref().unwrap_or("-")));
+        }
     }
     out
 }

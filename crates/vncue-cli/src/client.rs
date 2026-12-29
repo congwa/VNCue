@@ -12,14 +12,21 @@ const START_LIMIT: Duration = Duration::from_secs(10);
 const REPLY_LIMIT: Duration = Duration::from_secs(75);
 const UNAVAILABLE: &str = "VNCue is not responding. / VNCue 没有响应。";
 
-fn socket() -> Option<PathBuf> {
+/// 数据目录和授权文件。开发时换了数据目录，就不动用户自己的授权文件。
+pub fn places() -> Option<(PathBuf, PathBuf)> {
+    const KEYS: &str = ".ssh/authorized_keys";
     if cfg!(debug_assertions)
-        && let Some(dir) = std::env::var_os("VNCUE_HOME")
+        && let Some(dir) = std::env::var_os("VNCUE_HOME").map(PathBuf::from)
     {
-        return Some(PathBuf::from(dir).join("vncue.sock"));
+        let keys = dir.join(KEYS);
+        return Some((dir, keys));
     }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/io.github.congwa.vncue/vncue.sock"))
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some((home.join("Library/Application Support/io.github.congwa.vncue"), home.join(KEYS)))
+}
+
+fn socket() -> Option<PathBuf> {
+    Some(places()?.0.join("vncue.sock"))
 }
 
 pub fn ask(action: &Action) -> Result<Reply, &'static str> {
@@ -65,7 +72,7 @@ fn exchange(mut stream: UnixStream, action: &Action) -> Option<Reply> {
     (response.id == id || response.id.is_empty()).then_some(response.reply)
 }
 
-fn same_user(stream: &UnixStream) -> bool {
+pub fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
     unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::getuid() }
 }

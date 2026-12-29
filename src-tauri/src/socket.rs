@@ -14,14 +14,13 @@ pub fn path(dir: &Path) -> PathBuf {
     dir.join("vncue.sock")
 }
 
+/// 对方的 sshd 启动的 `vncue tunnel-agent` 连到这里，与命令行分开。
+pub fn tunnel_path(dir: &Path) -> PathBuf {
+    dir.join("vncue-tunnel.sock")
+}
+
 pub async fn serve(path: PathBuf, handle: Handle) -> std::io::Result<()> {
-    if UnixStream::connect(&path).await.is_ok() {
-        // 已有实例在用，不抢占。
-        return Err(std::io::ErrorKind::AddrInUse.into());
-    }
-    let _ = fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let listener = listen(&path).await?;
     loop {
         let (stream, _) = next(|| listener.accept()).await;
         if !same_user(&stream) {
@@ -32,6 +31,27 @@ pub async fn serve(path: PathBuf, handle: Handle) -> std::io::Result<()> {
             let _ = answer(stream, handle).await;
         });
     }
+}
+
+pub async fn serve_tunnels(path: PathBuf, handle: Handle) -> std::io::Result<()> {
+    let listener = listen(&path).await?;
+    loop {
+        let (stream, _) = next(|| listener.accept()).await;
+        if same_user(&stream) {
+            handle.agent(stream);
+        }
+    }
+}
+
+async fn listen(path: &Path) -> std::io::Result<UnixListener> {
+    if UnixStream::connect(path).await.is_ok() {
+        // 已有实例在用，不抢占。
+        return Err(std::io::ErrorKind::AddrInUse.into());
+    }
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 /// 等下一个连接。出错多半是暂时的，例如描述符用完，稍后再接着等。

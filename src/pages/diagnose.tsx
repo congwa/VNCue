@@ -6,6 +6,7 @@ import { Group, Heading, IconButton, RowButton, Screen } from "@/components/layo
 import { Lanes, routeText } from "@/components/lanes";
 import { LatencyChart } from "@/components/latency-chart";
 import { GlyphIcon, statusText } from "@/components/link-art";
+import { TunnelStatus } from "@/components/tunnel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -86,6 +87,7 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
           <Problem diagnosis={diagnosis} />
           <LatencyChart points={diagnosis.points} now={s.now} />
           <Group>
+            <TunnelStatus d={d} />
             <RowButton icon="info" onClick={() => go("diagnose", d.config.id, "details")}>
               {t.details}
             </RowButton>

@@ -55,6 +55,17 @@ function writable(dir) {
   }
 }
 
+/** 删除为配对生成的密钥和授权。没清理干净就不删应用，否则对方还能登录进来。 */
+function cleanup(app) {
+  try {
+    run(cli(app), "tunnel-cleanup");
+  } catch (e) {
+    // 没有配对功能的旧版不认识这个命令，也就没有要清理的。
+    if (e.status === 2) return;
+    throw new Error(zh ? `没有清理配对的密钥，已停止移除：${e.stderr?.trim() || e.message}` : `Could not remove the pairing keys, so VNCue was kept: ${e.stderr?.trim() || e.message}`);
+  }
+}
+
 /** 先在同一个文件夹里准备好再替换，中途失败时保留原来的版本。 */
 async function install(old) {
   const dir = old ? dirname(old) : places.find(writable);
@@ -120,6 +131,7 @@ async function main(args) {
     }
     own(installed);
     await quit(installed);
+    cleanup(installed);
     rmSync(installed, { recursive: true });
     say(`已移除 ${installed}。设置和收藏还保留着。再运行 npm uninstall -g @cong_wa/vncue 移除这个命令。`, `Removed ${installed}. Settings and saved Macs were kept. Run npm uninstall -g @cong_wa/vncue to remove this command.`);
     return 0;

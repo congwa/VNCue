@@ -3,7 +3,7 @@
 //! 前端类型和共用文案由这里生成。内容变了而文件没更新时测试失败，更新方法：
 //! `UPDATE_CONTRACT=1 cargo test -p vncue-core`
 
-use crate::{command::*, handoff::*, model::*, prefs::*, select::*, text::*, view::*};
+use crate::{command::*, handoff::*, model::*, prefs::*, select::*, text::*, tunnel::*, view::*};
 use serde::Serialize;
 use serde_json::{Value, json};
 use ts_rs::TS;
@@ -22,6 +22,8 @@ fn generated() -> String {
         DeviceIcon,
         Tailnet,
         ChangedFingerprint,
+        AllowedPort,
+        Tunnel,
         Device,
         DeviceDraft,
         Appearance,
@@ -31,6 +33,7 @@ fn generated() -> String {
         SettingChange,
         Via,
         Page,
+        TunnelCommand,
         Command,
         CommandError,
         Reason,
@@ -45,6 +48,15 @@ fn generated() -> String {
         RouteView,
         IdentityCandidate,
         ServiceFailure,
+        TunnelProblem,
+        TunnelState,
+        OfferView,
+        ShareView,
+        PortView,
+        TunnelView,
+        PairStep,
+        PairError,
+        PairingView,
         DeviceView,
         NearbyView,
         Point,
@@ -115,6 +127,17 @@ fn shared(lang: Lang) -> Value {
         FailReason::IdentityChanged,
         FailReason::Canceled,
     ];
+    const TUNNEL_STATES: [TunnelState; 7] = [
+        TunnelState::Off,
+        TunnelState::Waiting,
+        TunnelState::Connecting,
+        TunnelState::Up,
+        TunnelState::Switching,
+        TunnelState::Backoff,
+        TunnelState::Blocked,
+    ];
+    const TUNNEL_PROBLEMS: [TunnelProblem; 4] =
+        [TunnelProblem::HostKey, TunnelProblem::Denied, TunnelProblem::Version, TunnelProblem::LoginOff];
     fn table<K: Copy + Serialize>(keys: &[K], text: impl Fn(K) -> Value) -> Value {
         let name = |k: &K| serde_json::to_value(k).unwrap().as_str().unwrap().to_owned();
         Value::Object(keys.iter().map(|k| (name(k), text(*k))).collect())
@@ -146,8 +169,12 @@ fn shared(lang: Lang) -> Value {
             "offline": lang.t(T::Offline),
             "identifying": lang.t(T::Identifying),
             "needsAttention": lang.t(T::NeedsAttention),
+            "tunnel": lang.t(T::Tunnel),
+            "tunnelNothing": lang.t(T::TunnelNothing),
         },
         "links": table(&LINKS, |l| lang.link(l).into()),
+        "tunnelStates": table(&TUNNEL_STATES, |s| lang.tunnel_state(s).into()),
+        "tunnelProblems": table(&TUNNEL_PROBLEMS, |p| lang.tunnel_problem(p).into()),
         "useNow": table(&LINKS, |l| lang.use_now(l).into()),
         "useOnce": table(&LINKS, |l| lang.use_once(l).into()),
         "continueOn": table(&LINKS, |l| lang.continue_on(l).into()),

@@ -1,5 +1,5 @@
 import type { Bridge } from "@/lib/bridge";
-import type { Command, CommandError, Device, DeviceView, Diagnosis, Link, Page, Point, Push, PushBody, Snapshot } from "@/lib/contract";
+import type { Command, CommandError, Device, DeviceView, Diagnosis, Link, Page, Point, Push, PushBody, Snapshot, TunnelCommand, TunnelView } from "@/lib/contract";
 import engine from "./scenes.json";
 
 /**
@@ -179,9 +179,33 @@ export function demoBridge(name: string): Fake {
           facts: c.change.key === "launchAtLogin" ? { ...s.facts, login: c.change.value ? "on" : "off" } : c.change.key === "language" ? { ...s.facts, lang: c.change.value === "en" ? "en" : "zh" } : s.facts,
         }));
         break;
+      case "tunnel":
+        tunnel(c.action);
+        break;
       case "openWindow":
         push({ type: "navigate", page: c.page, device: c.device });
         break;
+    }
+  }
+
+  function tunnel(a: TunnelCommand) {
+    const change = (f: (d: DeviceView) => DeviceView) => update((s) => ({ ...s, devices: s.devices.map((d) => (d.config.id === a.device ? f(d) : d)) }));
+    const inside = (f: (v: TunnelView) => TunnelView) => change((d) => (d.tunnel ? { ...d, tunnel: f(d.tunnel) } : d));
+    switch (a.kind) {
+      case "pair":
+        return change((d) => ({ ...d, pairing: { step: "signingIn", error: null } }));
+      case "installPeer":
+        return change((d) => ({ ...d, pairing: { step: "installing", error: null } }));
+      case "cancelPair":
+        return change((d) => ({ ...d, pairing: null }));
+      case "unpair":
+        return change((d) => ({ ...d, tunnel: null }));
+      case "auto":
+        return inside((v) => ({ ...v, auto: a.on, state: a.on ? "up" : "off" }));
+      case "share":
+        return inside((v) => ({ ...v, shared: v.shared.map((s) => (s.service === a.service ? { ...s, on: a.on } : s)) }));
+      case "allow":
+        return inside((v) => ({ ...v, ports: v.ports.map((p) => (p.port === a.port ? { ...p, allowed: a.on } : p)) }));
     }
   }
   return fake;

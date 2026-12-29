@@ -1,9 +1,10 @@
 //! 菜单栏图标下的原生菜单。一台设备时突出一个动作，多台时点哪台开哪台。
 
-use crate::command::{Command, Page, Via};
+use crate::command::{Command, Page, TunnelCommand, Via};
 use crate::model::{Link, RoutePolicy, Service};
 use crate::prefs::DeviceIcon;
 use crate::text::{Lang, T, format_ms};
+use crate::tunnel::TunnelState;
 use crate::view::{Access, DeviceView, Glyph, Primary, RouteState, Secondary, SessionView, Snapshot};
 use serde::Serialize;
 
@@ -180,6 +181,45 @@ fn routes_menu(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
     out
 }
 
+/// 隧道状态和对方开放的服务。没有配对时不显示。
+fn tunnel_item(lang: Lang, d: &DeviceView) -> Option<Item> {
+    let tunnel = d.tunnel.as_ref()?;
+    let id = &d.config.id;
+    let run = |action| Command::Tunnel { action };
+    let mut rows = vec![];
+    for offer in &tunnel.offers {
+        let symbol = match offer.service {
+            Some(Service::Screen) => "display",
+            Some(Service::Ssh) => "terminal",
+            Some(Service::Files) => "folder",
+            None => "network",
+        };
+        let item = Item::new(offer.name.clone(), symbol);
+        let Some(address) = &offer.address else {
+            rows.push(Entry::Item(item));
+            continue;
+        };
+        let open = TunnelCommand::Open { device: id.clone(), offer: offer.id.clone() };
+        let copy = TunnelCommand::Copy { device: id.clone(), offer: offer.id.clone() };
+        rows.push(Entry::Item(item.badge(Some(address.clone())).open(vec![
+            Entry::Item(Item::new(lang.t(T::Open), symbol).run(run(open))),
+            Entry::Item(Item::new(lang.t(T::CopyAddress), "doc.on.doc").run(run(copy))),
+        ])));
+    }
+    if rows.is_empty() {
+        let mut why = Item::new(lang.tunnel_state(tunnel.state), "point.3.connected.trianglepath.dotted");
+        if let Some(problem) = tunnel.problem {
+            why.label = lang.tunnel_problem(problem).into();
+            why.command = Some(show(Page::Device, Some(id)));
+        } else if tunnel.state == TunnelState::Up {
+            why.label = lang.t(T::TunnelNothing).into();
+        }
+        rows.push(Entry::Item(why));
+    }
+    let state = lang.tunnel_state(tunnel.state).into();
+    Some(Item::new(lang.t(T::Tunnel), "point.3.connected.trianglepath.dotted").badge(Some(state)).open(rows))
+}
+
 fn settings_item(lang: Lang) -> Entry {
     let mut item = Item::new(lang.t(T::Settings), "gearshape").run(show(Page::Settings, None));
     item.shortcut = Some("Super+Comma".into());
@@ -244,12 +284,9 @@ fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
         let usable = d.services.contains(&service);
         Entry::Item(if usable { item.run(Command::Connect { device: id.clone(), service, via: Via::Best }) } else { item })
     };
-    out.extend([
-        Entry::Separator,
-        service(T::SshTerminal, "terminal", Service::Ssh),
-        service(T::SharedFolders, "folder", Service::Files),
-        Entry::Separator,
-    ]);
+    out.extend([Entry::Separator, service(T::SshTerminal, "terminal", Service::Ssh), service(T::SharedFolders, "folder", Service::Files)]);
+    out.extend(tunnel_item(lang, d).map(Entry::Item));
+    out.push(Entry::Separator);
     let mut route = Item::new(lang.t(T::Route), "arrow.triangle.branch").open(routes_menu(s, d));
     if d.policy == RoutePolicy::WiredOnly {
         route.badge = Some(lang.t(T::WiredOnly).into());
@@ -287,12 +324,20 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
         });
         Entry::Item(Item::new(lang.t(label), symbol).open(rows.collect()))
     };
-    out.extend([
-        Entry::Separator,
-        service(T::SshTerminal, "terminal", Service::Ssh),
-        service(T::SharedFolders, "folder", Service::Files),
-        Entry::Separator,
-    ]);
+    out.extend([Entry::Separator, service(T::SshTerminal, "terminal", Service::Ssh), service(T::SharedFolders, "folder", Service::Files)]);
+    let tunnels: Vec<Entry> = devices
+        .iter()
+        .filter_map(|d| {
+            let mut item = tunnel_item(lang, d)?;
+            item.label = d.label();
+            item.symbol = Some(icon_symbol(d.config.icon));
+            Some(Entry::Item(item))
+        })
+        .collect();
+    if !tunnels.is_empty() {
+        out.push(Entry::Item(Item::new(lang.t(T::Tunnel), "point.3.connected.trianglepath.dotted").open(tunnels)));
+    }
+    out.push(Entry::Separator);
     out
 }
 

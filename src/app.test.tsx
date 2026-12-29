@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { App } from "./app";
 import { demoBridge, type Fake, scenes } from "./dev/demo";
 import { setBridge } from "./lib/bridge";
-import { errorText, failureText } from "./lib/i18n";
+import { errorText, failureText, pairErrorText } from "./lib/i18n";
 
 async function open(scene: string, prepare?: (b: Fake) => void) {
   const fake = demoBridge(scene);
@@ -92,6 +92,74 @@ describe("连接", () => {
     await user.click(screen.getAllByRole("radio")[1]!);
     await user.click(button("就是这台"));
     expect(fake.sent).toEqual([{ type: "confirmIdentity", device: "mac-mini", host: "mac-mini-2.local" }]);
+  });
+});
+
+describe("隧道", () => {
+  const last = (fake: Fake) => fake.sent.at(-1);
+
+  it("在设备页发起配对，进行中可以取消", async () => {
+    const { user, fake } = await open("wired");
+    await user.click(button("配对…"));
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "pair", device: "mac-mini" } });
+    expect(await screen.findByText("正在登录对方")).toBeTruthy();
+    await user.click(button("取消"));
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "cancelPair", device: "mac-mini" } });
+  });
+
+  it("对方没有 VNCue 时先问，不同意就取消配对", async () => {
+    const { user, fake } = await open("pairing");
+    const ask = await screen.findByRole("alertdialog");
+    await user.click(within(ask).getByRole("button", { name: "取消" }));
+    expect(fake.sent).toEqual([{ type: "tunnel", action: { kind: "cancelPair", device: "mac-mini" } }]);
+  });
+
+  it("同意后开始安装", async () => {
+    const { user, fake } = await open("pairing");
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "安装" }));
+    expect(fake.sent).toEqual([{ type: "tunnel", action: { kind: "installPeer", device: "mac-mini" } }]);
+    expect(await screen.findByText("正在安装到对方")).toBeTruthy();
+  });
+
+  it("配对失败时说明原因并能重试", async () => {
+    const { user, fake } = await open("pairFailed");
+    expect(screen.getByRole("alert").textContent).toBe(pairErrorText("zh", "notVerified"));
+    await user.click(button("再试一次"));
+    expect(last(fake)).toMatchObject({ action: { kind: "pair" } });
+  });
+
+  it("列出对方的服务，可以打开和复制地址", async () => {
+    const { user, fake } = await open("tunnel");
+    await user.click(button("管理"));
+    expect(screen.getByText("127.0.0.1:52002")).toBeTruthy();
+    await user.click(button("打开 java 8080"));
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "open", device: "mac-mini", offer: "port-8080" } });
+    await user.click(button("复制 java 8080 的地址"));
+    expect(last(fake)).toMatchObject({ action: { kind: "copy", offer: "port-8080" } });
+  });
+
+  it("勾选要开放的服务，不影响正在填写的表单", async () => {
+    const { user, fake } = await open("tunnel");
+    await user.click(button("管理"));
+    await user.click(screen.getByRole("switch", { name: "向对方开放 postgres 5432" }));
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "allow", device: "mac-mini", port: 5432, program: "postgres", on: true } });
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  });
+
+  it("解除配对要先确认", async () => {
+    const { user, fake } = await open("tunnel");
+    await user.click(button("管理"));
+    await user.click(button("解除配对…"));
+    expect(fake.sent.some((c) => c.type === "tunnel")).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "解除" }));
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "unpair", device: "mac-mini" } });
+  });
+
+  it("配对失效时在设备页和诊断页都说明，并能重新配对", async () => {
+    const { user, fake } = await open("tunnelBlocked");
+    expect(screen.getByText("配对已失效，请重新配对")).toBeTruthy();
+    await user.click(button("重新配对"));
+    expect(last(fake)).toMatchObject({ action: { kind: "pair" } });
   });
 });
 

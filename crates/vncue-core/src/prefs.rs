@@ -1,9 +1,11 @@
 //! 用户偏好。只由用户的明确操作修改，选路结果不写回这里。
 
 use crate::handoff::{self, InvalidInput};
-use crate::model::{DeviceId, RoutePolicy, normalize_host};
+use crate::model::{DeviceId, RoutePolicy, Service, normalize_host};
+use crate::tunnel_wire::{check_id, check_key};
 use crate::view::labeled;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// 偏好的格式版本。新增旧版读不懂的内容时必须加一，例如给选项增加新的取值：
 /// 旧版据此知道文件来自更新的版本，会原样保留。
@@ -50,6 +52,65 @@ pub enum Tailnet {
     },
 }
 
+/// 允许对方访问的开发服务。换成别的程序占用这个端口时不开放。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedPort {
+    pub port: u16,
+    pub program: String,
+}
+
+/// 与一台设备的配对。私钥单独存放，不在这里。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct Tunnel {
+    pub pair: String,
+    /// 对方设备的标识。
+    pub peer: String,
+    pub user: String,
+    pub port: u16,
+    pub host_key: Option<String>,
+    pub auto: bool,
+    /// 不开放给对方的系统服务。
+    pub hidden: Vec<Service>,
+    pub allowed: Vec<AllowedPort>,
+    /// 每项服务上次用的入口端口。
+    pub entries: BTreeMap<String, u16>,
+}
+
+impl Default for Tunnel {
+    fn default() -> Self {
+        Self {
+            pair: String::new(),
+            peer: String::new(),
+            user: String::new(),
+            port: 22,
+            host_key: None,
+            auto: true,
+            hidden: vec![],
+            allowed: vec![],
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+impl Tunnel {
+    /// 文件可能被手动改过。标识、用户名或公钥不合法时视为没有配对。
+    fn sanitized(mut self) -> Option<Self> {
+        self.pair = check_id(&self.pair)?;
+        self.peer = check_id(&self.peer)?;
+        self.user = handoff::check_user(&self.user).ok()??;
+        self.host_key = match self.host_key {
+            Some(k) => Some(check_key(&k)?),
+            None => None,
+        };
+        self.allowed.retain(|a| a.port != 0 && handoff::check_name(&a.program).is_ok());
+        (self.port != 0).then_some(self)
+    }
+}
+
 /// 与保存的不同的指纹，以及在哪个地址读到。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -83,6 +144,7 @@ pub struct Device {
     pub changed_fingerprint: Option<ChangedFingerprint>,
     pub share: Option<String>,
     pub tailnet: Option<Tailnet>,
+    pub tunnel: Option<Tunnel>,
 }
 
 impl Default for Device {
@@ -102,6 +164,7 @@ impl Default for Device {
             changed_fingerprint: None,
             share: None,
             tailnet: None,
+            tunnel: None,
         }
     }
 }
@@ -249,6 +312,8 @@ impl Settings {
 #[serde(rename_all = "camelCase", default)]
 pub struct Prefs {
     pub schema: u32,
+    /// 这台 Mac 的随机标识，只告诉配对的设备。
+    pub machine: String,
     pub next_id: u32,
     pub devices: Vec<Device>,
     pub default_device: Option<DeviceId>,
@@ -257,7 +322,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { schema: SCHEMA, next_id: 1, devices: vec![], default_device: None, settings: Settings::default() }
+        Self { schema: SCHEMA, machine: String::new(), next_id: 1, devices: vec![], default_device: None, settings: Settings::default() }
     }
 }
 
@@ -315,7 +380,9 @@ impl Prefs {
             d.ssh_fingerprint = d.ssh_fingerprint.take().and_then(|f| handoff::check_fingerprint(&f).ok());
             d.name = handoff::check_name(&d.name).unwrap_or_else(|_| "Mac".into());
             d.ssh_port = d.ssh_port.filter(|p| *p != 0);
+            d.tunnel = d.tunnel.take().and_then(Tunnel::sanitized);
         }
+        self.machine = check_id(&self.machine).unwrap_or_default();
         self.settings.wired_wait_secs = self.settings.wired_wait_secs.clamp(3, 30);
         let known = |id: &DeviceId| self.devices.iter().any(|d| &d.id == id);
         if !self.default_device.as_ref().is_some_and(known) {

@@ -282,6 +282,11 @@ pub fn local_host() -> String {
     SCDynamicStore::local_host_name(None).map(|h| format!("{h}.local")).unwrap_or_default()
 }
 
+/// 用户在“共享”里给这台 Mac 起的名称。
+pub fn computer_name() -> Option<String> {
+    unsafe { SCDynamicStore::computer_name(None, std::ptr::null_mut()) }.map(|n| n.to_string())
+}
+
 /// 接口、链路、地址和默认路由变化的订阅。释放后不再回调。
 pub struct Watcher {
     store: CFRetained<SCDynamicStore>,

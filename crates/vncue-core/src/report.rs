@@ -45,6 +45,20 @@ pub fn build(s: &Snapshot, system: &str, full: bool) -> String {
             d.config.auto_open,
             d.config.ssh_fingerprint.is_some()
         );
+        if let Some(t) = &d.tunnel {
+            let route = t.link.map(|l| lang.link(l)).unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "  tunnel: {:?}  problem: {:?}  route: {route}  offered: {}  shared ports: {}",
+                t.state,
+                t.problem,
+                t.offers.len(),
+                t.ports.iter().filter(|p| p.allowed).count()
+            );
+        }
+        if let Some(p) = &d.pairing {
+            let _ = writeln!(out, "  pairing: {:?}  error: {:?}", p.step, p.error);
+        }
         for r in &d.routes {
             let detail = match r.state {
                 RouteState::Absent => "absent".into(),
