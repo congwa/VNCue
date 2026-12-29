@@ -90,7 +90,8 @@ texts! {
     SelectAll: "全选", "Select All";
     Window: "窗口", "Window";
     Minimize: "最小化", "Minimize";
-    Tunnel: "隧道", "Tunnel";
+    DevServices: "开发服务", "Dev Servers";
+    Pair: "配对", "Pair";
     PairTerminal: "正在登录另一台 Mac，用来与 VNCue 配对。密码只交给系统的 ssh，VNCue 看不到。", "Signing in to the other Mac to pair it with VNCue. Your password goes only to ssh; VNCue never sees it.";
     TunnelOff: "已关闭", "Off";
     TunnelWaiting: "等待连接", "Waiting";
@@ -98,7 +99,6 @@ texts! {
     TunnelUp: "已连通", "Connected";
     TunnelSwitching: "正在换线路", "Switching Routes";
     TunnelBackoff: "稍后重试", "Retrying Soon";
-    TunnelNothing: "对方没有开放服务", "Nothing Shared by the Other Mac";
     TunnelNone: "还没有配对的设备。在 VNCue 的设备页点“配对”。", "No paired Macs yet. Click Pair on a Mac’s page in VNCue.";
     CloseWindow: "关闭窗口", "Close Window";
 }
@@ -154,6 +154,22 @@ impl Lang {
         match self {
             Lang::Zh => format!("用 {} 继续", self.link(link)),
             Lang::En => format!("Continue on {}", self.link(link)),
+        }
+    }
+
+    pub fn update_to(self, version: &str) -> String {
+        match self {
+            Lang::Zh => format!("更新到 {version}"),
+            Lang::En => format!("Update to {version}"),
+        }
+    }
+
+    /// 传了多少，后面还排着几批。
+    pub fn progress(self, percent: u8, queued: usize) -> String {
+        match (self, queued) {
+            (_, 0) => format!("{percent}%"),
+            (Lang::Zh, n) => format!("{percent}%，后面还有 {n} 批"),
+            (Lang::En, n) => format!("{percent}%, {n} more to go"),
         }
     }
 

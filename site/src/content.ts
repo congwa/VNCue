@@ -32,7 +32,7 @@ const zh = {
     },
     {
       title: ["没插线时，", "走 Wi‑Fi"],
-      body: "不在同一个网络时，可以走 Tailscale，需要先在 VNCue 里关联。也可以设成“仅限有线”，不插线就不连接。",
+      body: "不在同一个网络时，可以走 Tailscale，两台登录同一个账户就行。也可以设成“仅限有线”，不插线就不连接。",
     },
     {
       title: ["可以收藏", "多台 Mac"],
@@ -98,7 +98,7 @@ const en: Content = {
     },
     {
       title: ["Uses Wi‑Fi", "without a cable"],
-      body: "On a different network, it can use Tailscale once you link the device in VNCue. You can also limit a Mac to wired connections only.",
+      body: "On a different network, it can use Tailscale when both Macs are signed in to the same account. You can also limit a Mac to wired connections only.",
     },
     {
       title: ["Save", "several Macs"],

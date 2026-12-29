@@ -108,18 +108,13 @@ export function demoBridge(name: string): Fake {
         throw error;
       }
     },
-    async setDirty(dirty) {
-      fake.calls.push(`dirty:${dirty}`);
-    },
     async remember() {},
-    async close(quit) {
-      fake.calls.push(`close:${quit}`);
-    },
   };
 
   function apply(c: Command) {
     switch (c.type) {
       case "watch": {
+        if (c.nearby && !snap.searching) update((s) => ({ ...s, searching: true }));
         const d = snap.devices.find((x) => x.config.id === c.device);
         const found = d && diagnoses[d.config.id]?.find((x) => x.service === c.service);
         const diagnosis = found ? { ...found, points: history(found.problem !== null, Date.now()) } : null;
@@ -136,7 +131,7 @@ export function demoBridge(name: string): Fake {
         const d = snap.devices.find((x) => x.config.id === c.device)!;
         if (d.config.rev !== c.baseRev) throw { type: "conflict", current: d.config } satisfies CommandError;
         if (!c.draft.name.trim()) throw { type: "invalid", field: "name" } satisfies CommandError;
-        edit(c.device, (x) => ({ ...x, name: c.draft.name, route: c.draft.route, sshUser: c.draft.sshUser || null, sshPort: c.draft.sshPort, share: c.draft.share || null, tailnet: c.draft.tailnet }));
+        edit(c.device, (x) => ({ ...x, name: c.draft.name, route: c.draft.route, sshUser: c.draft.sshUser || null, sshPort: c.draft.sshPort, share: c.draft.share || null, tailnet: c.draft.tailnet, tailnetOff: c.draft.tailnetOff }));
         if (c.draft.makeDefault) apply({ type: "setDefault", device: c.device });
         break;
       }
@@ -146,10 +141,11 @@ export function demoBridge(name: string): Fake {
       case "remove":
         update((s) => ({ ...s, devices: s.devices.filter((d) => d.config.id !== c.device) }));
         break;
-      case "addDevices":
+      case "addDevice":
         update((s) => {
-          const added = s.nearby.filter((n) => c.hosts.includes(n.host)).map((n) => device(n.host.replace(".local", ""), n.name, n.link, n.latencyMs, { isDefault: n.host === c.default }, { icon: n.icon }));
-          return { ...s, devices: [...s.devices, ...added], nearby: s.nearby.filter((n) => !c.hosts.includes(n.host)), defaultDevice: s.defaultDevice ?? added[0]?.config.id ?? null };
+          const n = s.nearby.find((x) => x.host === c.host)!;
+          const added = device(n.host.replace(".local", ""), n.name, n.link, n.latencyMs, { isDefault: s.devices.length === 0 }, { icon: n.icon });
+          return { ...s, devices: [...s.devices, added], nearby: s.nearby.filter((x) => x !== n), defaultDevice: s.defaultDevice ?? added.config.id };
         });
         break;
       case "addManual":
@@ -206,6 +202,8 @@ export function demoBridge(name: string): Fake {
         return inside((v) => ({ ...v, receive: a.on }));
       case "share":
         return inside((v) => ({ ...v, shared: v.shared.map((s) => (s.service === a.service ? { ...s, on: a.on } : s)) }));
+      case "web":
+        return inside((v) => ({ ...v, web: a.on }));
       case "allow":
         return inside((v) => ({ ...v, ports: v.ports.map((p) => (p.port === a.port ? { ...p, allowed: a.on } : p)) }));
     }

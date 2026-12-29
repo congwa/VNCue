@@ -9,5 +9,5 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true, host: "127.0.0.1" },
   build: { target: "safari17", chunkSizeWarningLimit: 900 },
-  test: { environment: "jsdom", globals: true, setupFiles: ["./src/test/setup.ts"] },
+  test: { dir: "./src", environment: "jsdom", globals: true, setupFiles: ["./src/test/setup.ts"] },
 });

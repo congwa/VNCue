@@ -184,7 +184,7 @@ impl Rig {
     }
 
     fn local(&mut self, login: bool, ports: &[(u16, &str)]) {
-        let ports = ports.iter().map(|(port, program)| LocalPort { port: *port, program: (*program).into() }).collect();
+        let ports = ports.iter().map(|(port, program)| LocalPort { port: *port, program: (*program).into(), web: None }).collect();
         self.tunnel(TunnelEvent::Local { local: LocalServices { login, ports, ..Default::default() } });
     }
 }
@@ -271,12 +271,33 @@ fn entries_keep_their_ports_and_vanish_with_the_tunnel() {
 }
 
 #[test]
+fn web_servers_are_shared_by_themselves_until_switched_off() {
+    let mut r = Rig::paired();
+    r.connect();
+    let port = |port, program: &str, web: Option<&str>| LocalPort { port, program: program.into(), web: web.map(Into::into) };
+    let ports = vec![port(3000, "node", Some("vite")), port(5432, "postgres", None)];
+    r.tunnel(TunnelEvent::Local { local: LocalServices { ports, ..Default::default() } });
+    let served = |r: &Rig| {
+        r.acts.iter().rev().find_map(|a| match a {
+            TunnelEffect::Serve { served, .. } => Some(served.iter().flatten().map(|s| s.offer.name.clone()).collect::<Vec<_>>()),
+            _ => None,
+        })
+    };
+    assert_eq!(served(&r).unwrap(), ["drop", "vite 3000"]);
+    r.run(TunnelCommand::Web { device: "d1".into(), on: false }).unwrap();
+    assert_eq!(served(&r).unwrap(), ["drop"]);
+    // 总开关关着时，仍可以单独允许一个。
+    r.run(TunnelCommand::Allow { device: "d1".into(), port: 3000, program: "node".into(), on: true }).unwrap();
+    assert_eq!(served(&r).unwrap(), ["drop", "vite 3000"]);
+}
+
+#[test]
 fn only_allowed_programs_are_shared() {
     let mut r = Rig::paired();
     r.connect();
     let served = |r: &mut Rig| {
         let last = r.acts.iter().rev().find_map(|a| match a {
-            TunnelEffect::Serve { served, .. } => Some(served.iter().map(|s| s.offer.id.clone()).collect::<Vec<_>>()),
+            TunnelEffect::Serve { served, .. } => Some(served.iter().flatten().map(|s| s.offer.id.clone()).collect::<Vec<_>>()),
             _ => None,
         });
         r.acts.clear();
@@ -327,7 +348,7 @@ fn a_service_opens_through_the_tunnel_only_without_a_direct_route() {
 fn pairing_takes_effect_only_after_the_tunnel_works() {
     let mut r = Rig::unpaired();
     r.run_for(1_000);
-    r.run(TunnelCommand::Pair { device: "d1".into() }).unwrap();
+    r.run(TunnelCommand::Pair { device: "d1".into(), user: None }).unwrap();
     assert!(matches!(r.acts.last(), Some(TunnelEffect::Pair { host, .. }) if host == "mac0.local"));
     r.tunnel(TunnelEvent::PairStep { device: "d1".into(), step: PairStep::Exchanging });
     r.tunnel(TunnelEvent::Trial { device: Some("d1".into()), card: card() });
@@ -340,13 +361,91 @@ fn pairing_takes_effect_only_after_the_tunnel_works() {
 }
 
 #[test]
+fn pairing_trusts_the_key_and_opens_automatically_on_the_asking_side() {
+    for mine in [true, false] {
+        let mut r = Rig::unpaired();
+        r.run_for(1_000);
+        if mine {
+            r.run(TunnelCommand::Pair { device: "d1".into(), user: None }).unwrap();
+        }
+        r.tunnel(TunnelEvent::Trial { device: mine.then(|| "d1".into()), card: card() });
+        let conn = if mine { r.dialed().unwrap() } else { 1 << 40 };
+        if !mine {
+            r.tunnel(TunnelEvent::Incoming { conn, pair: PAIR.into() });
+        }
+        r.tunnel(TunnelEvent::Up { conn, host_key: None });
+        let d = r.device();
+        assert_eq!(d.config.auto_open, mine, "被配对的一方不自动打开");
+        assert!(d.config.ssh_fingerprint.is_some() && !d.auto_open_needs_trust);
+        assert_eq!(d.auto.user.as_deref(), Some("me"));
+        // 再次配对不改用户关掉的开关。
+        if mine {
+            r.e.command(Source::Window, Command::SetAutoOpen { device: "d1".into(), on: false }, r.now).unwrap();
+            r.run(TunnelCommand::Pair { device: "d1".into(), user: None }).unwrap();
+            r.acts.clear();
+            r.tunnel(TunnelEvent::Trial { device: Some("d1".into()), card: Card { pair: "5".repeat(32), ..card() } });
+            let conn = r.dialed().unwrap();
+            r.tunnel(TunnelEvent::Up { conn, host_key: None });
+            assert!(!r.device().config.auto_open);
+        }
+    }
+}
+
+#[test]
+fn pairing_waits_for_remote_login_and_goes_on_by_itself() {
+    let asked = |r: &Rig| r.acts.iter().filter(|a| matches!(a, TunnelEffect::Pair { .. })).count();
+    let step = |r: &Rig| r.device().pairing.map(|p| (p.step, p.error));
+    let waiting = Some((PairStep::WaitingLogin, None));
+    let mut r = Rig::unpaired();
+    r.ssh_ok = false;
+    r.run_for(3_000);
+    r.run(TunnelCommand::Pair { device: "d1".into(), user: None }).unwrap();
+    assert_eq!((step(&r), asked(&r)), (waiting, 0));
+    r.run_for(20_000);
+    assert_eq!((step(&r), asked(&r)), (waiting, 0));
+    r.ssh_ok = true;
+    r.run_for(5_000);
+    assert_eq!((step(&r), asked(&r)), (Some((PairStep::SigningIn, None)), 1));
+    // 登录时才发现关着，同样等着。
+    r.ssh_ok = false;
+    r.tunnel(TunnelEvent::PairFailed { device: "d1".into(), error: PairError::LoginOff });
+    r.run_for(5_000);
+    assert_eq!((step(&r), asked(&r)), (waiting, 1));
+    r.run(TunnelCommand::CancelPair { device: "d1".into() }).unwrap();
+    r.ssh_ok = true;
+    r.run_for(300_000);
+    assert_eq!((step(&r), asked(&r)), (None, 1), "取消后不再继续");
+}
+
+#[test]
+fn a_typed_user_name_is_used_for_the_next_sign_in() {
+    let mut r = Rig::unpaired();
+    r.run_for(1_000);
+    let pair = |user: Option<&str>| TunnelCommand::Pair { device: "d1".into(), user: user.map(Into::into) };
+    r.run(pair(None)).unwrap();
+    r.tunnel(TunnelEvent::PairFailed { device: "d1".into(), error: PairError::SignIn });
+    assert!(r.run(pair(Some("-x"))).is_err());
+    r.run(pair(Some("studio"))).unwrap();
+    let last = |r: &Rig| match r.acts.last() {
+        Some(TunnelEffect::Pair { user, .. }) => user.clone(),
+        _ => None,
+    };
+    assert_eq!(last(&r), Some("studio".to_string()));
+    // 别的原因没成功，再试时还用它。
+    r.tunnel(TunnelEvent::PairFailed { device: "d1".into(), error: PairError::TimedOut });
+    r.run(pair(None)).unwrap();
+    assert_eq!(last(&r).as_deref(), Some("studio"));
+    assert_eq!(r.device().config.ssh_user, None, "不算用户的设置");
+}
+
+#[test]
 fn failed_or_cancelled_pairing_leaves_nothing() {
     let forget = |tell| TunnelEffect::Forget { pair: PAIR.into(), tell };
     // 密钥被拒绝、一直连不上、用户取消。
     for (case, error) in [(0, Some(PairError::NotVerified)), (1, Some(PairError::NotVerified)), (2, None)] {
         let mut r = Rig::unpaired();
         r.run_for(1_000);
-        r.run(TunnelCommand::Pair { device: "d1".into() }).unwrap();
+        r.run(TunnelCommand::Pair { device: "d1".into(), user: None }).unwrap();
         r.tunnel(TunnelEvent::Trial { device: Some("d1".into()), card: card() });
         let conn = r.dialed().unwrap();
         match case {
@@ -420,10 +519,14 @@ fn private_details_stay_out_of_the_window_and_the_report() {
     r.e.edit_tunnel(PAIR, |t| t.user = "secretuser".into());
     r.connect();
     let snapshot = r.e.snapshot(r.now);
-    let text = serde_json::to_string(&snapshot).unwrap() + &crate::report::build(&snapshot, "macOS", false);
-    for private in ["secretuser", "ssh-ed25519", PAIR, PEER, ME] {
+    let report = crate::report::build(&snapshot, "macOS", false);
+    let text = serde_json::to_string(&snapshot).unwrap() + &report;
+    for private in ["ssh-ed25519", PAIR, PEER, ME] {
         assert!(!text.contains(private), "{private}");
     }
+    // 用户名只显示在连接信息里，不进诊断报告。
+    assert_eq!(snapshot.devices[0].auto.user.as_deref(), Some("secretuser"));
+    assert!(!report.contains("secretuser"));
 }
 
 fn print(c: &str) -> String {
@@ -594,10 +697,13 @@ fn dropped_files_are_offered_shown_and_announced() {
     assert_eq!(r.device().tunnel.unwrap().offers.len(), 1);
     assert!(!r.acts.iter().any(|a| matches!(a, TunnelEffect::Listen { ports, .. } if ports.iter().any(|(id, _)| id == "drop"))));
 
+    let sending = |failed, queued| Some(Sending { pair: PAIR.into(), percent: 46, failed, queued });
     let menu = |r: &Rig| format!("{:?}", crate::menu::build(&r.e.snapshot(r.now)));
-    r.tunnel(TunnelEvent::Sending { now: Some((PAIR.into(), 46, false)) });
+    r.tunnel(TunnelEvent::Sending { now: sending(false, 0) });
     assert!(menu(&r).contains("正在传到 Mac mini") && menu(&r).contains("46%") && !menu(&r).contains("RetrySend"));
-    r.tunnel(TunnelEvent::Sending { now: Some((PAIR.into(), 46, true)) });
+    r.tunnel(TunnelEvent::Sending { now: sending(false, 1) });
+    assert!(menu(&r).contains("46%，后面还有 1 批"));
+    r.tunnel(TunnelEvent::Sending { now: sending(true, 0) });
     assert!(menu(&r).contains("没能传到 Mac mini") && menu(&r).contains("RetrySend"));
     r.tunnel(TunnelEvent::Sending { now: None });
     assert!(!menu(&r).contains("Mac mini\", 46"));

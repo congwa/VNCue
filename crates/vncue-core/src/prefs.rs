@@ -2,7 +2,7 @@
 
 use crate::handoff::{self, InvalidInput};
 use crate::model::{DeviceId, RoutePolicy, Service, normalize_host};
-use crate::tunnel_wire::{check_id, check_key};
+use crate::tunnel_wire::{check_id, check_key, fingerprint_of};
 use crate::view::labeled;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -75,6 +75,8 @@ pub struct Tunnel {
     pub auto: bool,
     /// 不开放给对方的系统服务。
     pub hidden: Vec<Service>,
+    /// 自动开放识别出来的网页开发服务。
+    pub web: bool,
     pub allowed: Vec<AllowedPort>,
     /// 是否收下对方拖过来的文件。
     pub receive: bool,
@@ -92,6 +94,7 @@ impl Default for Tunnel {
             host_key: None,
             auto: true,
             hidden: vec![],
+            web: true,
             allowed: vec![],
             receive: true,
             entries: BTreeMap::new(),
@@ -146,7 +149,10 @@ pub struct Device {
     /// 读到过与保存的不同的指纹，核对前不连接。重启后仍然有效。
     pub changed_fingerprint: Option<ChangedFingerprint>,
     pub share: Option<String>,
+    /// 为空时按名称自动对应，见 [`crate::engine::Engine`]。
     pub tailnet: Option<Tailnet>,
+    /// 不用 Tailscale 连接这台设备，也不自动对应。
+    pub tailnet_off: bool,
     pub tunnel: Option<Tunnel>,
 }
 
@@ -167,6 +173,7 @@ impl Default for Device {
             changed_fingerprint: None,
             share: None,
             tailnet: None,
+            tailnet_off: false,
             tunnel: None,
         }
     }
@@ -176,6 +183,21 @@ impl Device {
     pub fn knows_host(&self, host: &str) -> bool {
         let host = normalize_host(host);
         self.hosts.iter().any(|h| normalize_host(h) == host)
+    }
+
+    /// 登录对方用的名称。没有填时用配对时得知的。
+    pub fn login_user(&self) -> Option<&str> {
+        self.ssh_user.as_deref().or(self.tunnel.as_ref().map(|t| t.user.as_str()))
+    }
+
+    /// 核对用的指纹：用户确认过的，或配对时得到的主机公钥。
+    pub fn known_fingerprint(&self) -> Option<String> {
+        self.ssh_fingerprint.clone().or_else(|| fingerprint_of(self.tunnel.as_ref()?.host_key.as_deref()?))
+    }
+
+    /// 对方没有公布端口时用哪个。
+    pub fn login_port(&self) -> u16 {
+        self.ssh_port.or(self.tunnel.as_ref().map(|t| t.port)).unwrap_or(Service::Ssh.default_port())
     }
 }
 
@@ -192,6 +214,7 @@ pub struct DeviceDraft {
     pub ssh_port: Option<u32>,
     pub share: String,
     pub tailnet: Option<Tailnet>,
+    pub tailnet_off: bool,
 }
 
 impl DeviceDraft {
@@ -210,6 +233,7 @@ impl DeviceDraft {
         device.ssh_port = port;
         device.share = share;
         device.tailnet = tailnet;
+        device.tailnet_off = self.tailnet_off;
         Ok(())
     }
 }
@@ -249,6 +273,8 @@ pub enum Terminal {
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub launch_at_login: bool,
+    /// 登录时启动已经由用户决定过，或自动打开过一次，之后不再自动改。
+    pub login_decided: bool,
     pub shortcut: Option<String>,
     pub appearance: Appearance,
     pub default_route: RoutePolicy,
@@ -258,12 +284,15 @@ pub struct Settings {
     pub menu_bar_latency: bool,
     pub notify_changes: bool,
     pub language: Language,
+    /// 自动检查和下载更新，只在构建时配置了更新源才有作用。
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             launch_at_login: false,
+            login_decided: false,
             shortcut: Some("Control+Super+KeyV".into()),
             appearance: Appearance::Auto,
             default_route: RoutePolicy::Auto,
@@ -273,6 +302,7 @@ impl Default for Settings {
             menu_bar_latency: false,
             notify_changes: true,
             language: Language::Auto,
+            auto_update: true,
         }
     }
 }
@@ -292,12 +322,13 @@ pub enum SettingChange {
     MenuBarLatency(bool),
     NotifyChanges(bool),
     Language(Language),
+    AutoUpdate(bool),
 }
 
 impl Settings {
     pub fn apply(&mut self, change: SettingChange) {
         match change {
-            SettingChange::LaunchAtLogin(v) => self.launch_at_login = v,
+            SettingChange::LaunchAtLogin(v) => (self.launch_at_login, self.login_decided) = (v, true),
             SettingChange::Shortcut(v) => self.shortcut = v,
             SettingChange::Appearance(v) => self.appearance = v,
             SettingChange::DefaultRoute(v) => self.default_route = v,
@@ -307,6 +338,7 @@ impl Settings {
             SettingChange::MenuBarLatency(v) => self.menu_bar_latency = v,
             SettingChange::NotifyChanges(v) => self.notify_changes = v,
             SettingChange::Language(v) => self.language = v,
+            SettingChange::AutoUpdate(v) => self.auto_update = v,
         }
     }
 }

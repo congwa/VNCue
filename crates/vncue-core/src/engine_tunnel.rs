@@ -13,6 +13,9 @@ const TRIAL_LIMIT: Millis = 120_000;
 const MAX_FINDS: usize = 4;
 const FIND_TRIES: u8 = 3;
 const FIND_GAP: Millis = 5_000;
+/// 等对方打开远程登录时，先这么频繁地检测。过了一阵还没打开就只靠广播和平时的检测。
+const LOGIN_POLL: Millis = 2_000;
+const LOGIN_POLL_FOR: Millis = 600_000;
 
 /// 核对附近的一台 Mac 是不是失联的那台。
 #[derive(Default)]
@@ -22,6 +25,27 @@ struct Find {
     next: Millis,
     /// 有结论了，或不再尝试。
     done: bool,
+}
+
+/// 一次配对里要记住的事，只在内存里。
+#[derive(Clone, Debug, Default)]
+struct Attempt {
+    /// 用户填写的登录用户名。
+    user: Option<String>,
+    /// 从什么时候开始等对方打开远程登录。
+    since: Millis,
+}
+
+/// 正在传的文件。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sending {
+    pub pair: String,
+    pub percent: u8,
+    /// 停下来了，等用户处理。
+    pub failed: bool,
+    /// 后面还排着几批。
+    pub queued: usize,
 }
 
 /// 还没有连通过的配对，只在内存里。
@@ -48,8 +72,8 @@ pub(super) struct Tunnels {
     entries: HashMap<String, BTreeMap<String, u16>>,
     pub(super) local: LocalServices,
     pairing: HashMap<DeviceId, PairingView>,
-    /// 正在传给哪个配对，传了多少，是不是停下来了。
-    sending: Option<(String, u8, bool)>,
+    attempts: HashMap<DeviceId, Attempt>,
+    sending: Option<Sending>,
     /// 接口丢了地址或睡眠过，之前经过它的连接都不再可信。
     epochs: HashMap<u32, u64>,
     sleeps: u64,
@@ -177,6 +201,7 @@ impl Engine {
                     p.step = step;
                 }
             }
+            TunnelEvent::PairFailed { device, error: PairError::LoginOff } => self.wait_login(&device, now),
             TunnelEvent::PairFailed { device, error } => self.pair_failed(&device, error),
             TunnelEvent::Trial { device, card } => self.on_trial(device, card, now),
             TunnelEvent::Sending { now } => self.tunnels.sending = now,
@@ -236,6 +261,7 @@ impl Engine {
         });
         // 同一台 Mac 只保留一个配对。
         let mut old = vec![];
+        let first = prefs.device(&id).is_some_and(|d| d.tunnel.is_none());
         for d in &mut prefs.devices {
             if (d.id == id || known(d))
                 && let Some(t) = d.tunnel.take()
@@ -245,8 +271,10 @@ impl Engine {
         }
         if let Some(d) = prefs.device_mut(&id) {
             d.tunnel = Some(trial.tunnel);
+            // 只有发起配对的一方自动打开对方的屏幕，否则插线后两台会互相打开。
+            d.auto_open |= first && trial.device.is_some();
         }
-        if self.commit(prefs).is_err() {
+        if self.commit_new(prefs).is_err() {
             if let Some(id) = &trial.device {
                 self.pair_failed(id, PairError::Failed);
             }
@@ -258,6 +286,7 @@ impl Engine {
         }
         if trial.device.is_some() {
             self.tunnels.pairing.remove(&id);
+            self.tunnels.attempts.remove(&id);
         } else {
             let lang = self.facts.lang;
             let notice = Notice {
@@ -451,7 +480,7 @@ impl Engine {
             return;
         }
         // 对不上的是另一台机器，不再与这台设备有关。
-        if fingerprint.is_some() && fingerprint == device.ssh_fingerprint {
+        if fingerprint.is_some() && fingerprint == device.known_fingerprint() {
             self.mismatched.remove(&device.id);
         }
         self.sessions.retain(|(d, _), s| *d != device.id || !matches!(s, Session::Failed { .. }));
@@ -467,9 +496,10 @@ impl Engine {
 
     pub(super) fn run_tunnel(&mut self, command: TunnelCommand, now: Millis) -> Result<(), CommandError> {
         match command {
-            TunnelCommand::Pair { device } => self.start_pair(&device, now)?,
+            TunnelCommand::Pair { device, user } => self.start_pair(&device, user.as_deref(), now)?,
             TunnelCommand::CancelPair { device } => {
                 self.tunnels.pairing.remove(&device);
+                self.tunnels.attempts.remove(&device);
                 self.effects.push(Effect::Tunnel(TunnelEffect::PairCancel { device: device.clone() }));
                 let trials: Vec<String> =
                     self.tunnels.trials.iter().filter(|(_, t)| t.device.as_ref() == Some(&device)).map(|(p, _)| p.clone()).collect();
@@ -506,6 +536,7 @@ impl Engine {
                     }
                 })?;
             }
+            TunnelCommand::Web { device, on } => drop(self.change_tunnel(&device, |t| t.web = on)?),
             TunnelCommand::Allow { device, port, program, on } => {
                 let program = handoff::check_name(&program)?;
                 if port == 0 {
@@ -545,11 +576,19 @@ impl Engine {
         Ok(pair)
     }
 
-    fn start_pair(&mut self, id: &str, now: Millis) -> Result<(), CommandError> {
-        let device = self.device(id)?.clone();
+    fn start_pair(&mut self, id: &str, user: Option<&str>, now: Millis) -> Result<(), CommandError> {
+        let user = user.map(handoff::check_user).transpose()?.flatten();
+        self.device(id)?;
         if self.tunnels.pairing.get(id).is_some_and(|p| p.error.is_none()) {
             return Ok(());
         }
+        let attempt = self.tunnels.attempts.entry(id.to_owned()).or_default();
+        attempt.user = user.or(attempt.user.take());
+        self.sign_in(id, now)
+    }
+
+    fn sign_in(&mut self, id: &str, now: Millis) -> Result<(), CommandError> {
+        let device = self.device(id)?.clone();
         let mut view = PairingView { step: PairStep::SigningIn, error: None };
         let path = self.ssh_path(&device, now).or_else(|| {
             let open = |p: &Path| self.policy(&device).allows(p.link) && self.status(p) != Status::Down;
@@ -560,18 +599,55 @@ impl Engine {
             Some(path) => {
                 // 用户以前多半用主机名登录过，按它去核对已知的主机公钥。
                 let host = device.hosts.iter().find(|h| h.parse::<IpAddr>().is_err()).or(device.hosts.first()).cloned();
+                let typed = self.tunnels.attempts.get(id).and_then(|a| a.user.clone());
                 self.effects.push(Effect::Tunnel(TunnelEffect::Pair {
                     device: id.to_owned(),
                     host: host.unwrap_or_else(|| path.addr.to_string()),
                     path,
-                    user: device.ssh_user.clone(),
-                    fingerprint: device.ssh_fingerprint.clone(),
+                    user: typed.or_else(|| device.login_user().map(str::to_owned)),
+                    fingerprint: device.known_fingerprint(),
                 }));
             }
-            None => view.error = Some(if self.login_refused(&device) { PairError::LoginOff } else { PairError::Unreachable }),
+            None if self.login_refused(&device) => {
+                self.tunnels.attempts.entry(id.to_owned()).or_default().since = now;
+                view.step = PairStep::WaitingLogin;
+            }
+            None => view.error = Some(PairError::Unreachable),
         }
         self.tunnels.pairing.insert(id.to_owned(), view);
         Ok(())
+    }
+
+    /// 登录时才发现对方没有打开远程登录，改为等待。
+    fn wait_login(&mut self, id: &str, now: Millis) {
+        let Some(p) = self.tunnels.pairing.get_mut(id).filter(|p| p.error.is_none()) else { return };
+        p.step = PairStep::WaitingLogin;
+        self.tunnels.attempts.entry(id.to_owned()).or_default().since = now;
+        // 之前测通的结论已经过时。
+        let Some(device) = self.prefs.device(id).cloned() else { return };
+        for path in self.paths(&device, Service::Ssh) {
+            self.health.remove(&path);
+        }
+    }
+
+    fn waits_login(&self, id: &str) -> bool {
+        self.tunnels.pairing.get(id).is_some_and(|p| p.step == PairStep::WaitingLogin && p.error.is_none())
+    }
+
+    /// 正在等对方打开远程登录时，多久再测一次。
+    pub(super) fn login_poll(&self, id: &str, now: Millis) -> Option<Millis> {
+        let since = self.tunnels.attempts.get(id).filter(|_| self.waits_login(id))?.since;
+        (now < since + LOGIN_POLL_FOR).then_some(LOGIN_POLL)
+    }
+
+    /// 对方打开了远程登录，接着配对。
+    fn resume_pairing(&mut self, now: Millis) {
+        let waiting: Vec<Device> = self.prefs.devices.iter().filter(|d| self.waits_login(&d.id)).cloned().collect();
+        for device in waiting {
+            if self.ssh_path(&device, now).is_some_and(|p| self.status(&p) == Status::Up) {
+                let _ = self.sign_in(&device.id, now);
+            }
+        }
     }
 
     fn login_refused(&self, device: &Device) -> bool {
@@ -615,8 +691,7 @@ impl Engine {
         let url = match service {
             Some(s) => {
                 let path = Path { service: s, link: Link::Other, ifindex: 0, addr: std::net::Ipv4Addr::LOCALHOST.into(), port };
-                let user = device.and_then(|d| d.ssh_user.as_deref().or(d.tunnel.as_ref().map(|t| t.user.as_str())));
-                handoff::url(&path, user, device.and_then(|d| d.share.as_deref()))
+                handoff::url(&path, device.and_then(Device::login_user), device.and_then(|d| d.share.as_deref()))
             }
             None => Some(format!("http://{}", entry_address(port))),
         };
@@ -640,6 +715,7 @@ impl Engine {
     }
 
     pub(super) fn settle_tunnels(&mut self, now: Millis) {
+        self.resume_pairing(now);
         let late: Vec<String> = self.tunnels.trials.iter().filter(|(_, t)| now >= t.until).map(|(p, _)| p.clone()).collect();
         for pair in late {
             if let Some(id) = self.tunnels.trials.remove(&pair).and_then(|t| t.device) {
@@ -719,13 +795,13 @@ impl Engine {
         if !up {
             self.tunnels.offers.remove(pair);
         }
-        let served = if up { self.serving(tunnel) } else { vec![] };
-        if self.tunnels.served.get(pair).map_or(up, |s| *s != served) {
-            self.tunnels.served.insert(pair.clone(), served.clone());
+        let served = up.then(|| self.serving(tunnel));
+        if self.tunnels.served.get(pair) != served.as_ref() {
+            match &served {
+                Some(s) => drop(self.tunnels.served.insert(pair.clone(), s.clone())),
+                None => drop(self.tunnels.served.remove(pair)),
+            }
             self.effects.push(Effect::Tunnel(TunnelEffect::Serve { pair: pair.clone(), served }));
-        }
-        if !up {
-            self.tunnels.served.remove(pair);
         }
         let wanted: Vec<String> =
             self.tunnels.offers.get(pair).into_iter().flatten().filter(|o| o.id != DROP).map(|o| o.id.clone()).collect();
@@ -744,9 +820,13 @@ impl Engine {
             offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
             port: s.default_port(),
         });
-        let ports = tunnel.allowed.iter().filter(|a| local.ports.iter().any(|p| p.port == a.port && p.program == a.program)).map(|a| {
-            Served { offer: Offer { id: port_id(a.port), service: None, name: format!("{} {}", a.program, a.port) }, port: a.port }
-        });
+        let mut seen = HashSet::new();
+        let open = |p: &&LocalPort| {
+            let allowed = tunnel.allowed.iter().any(|a| a.port == p.port && a.program == p.program);
+            allowed || tunnel.web && p.web.is_some()
+        };
+        let ports = local.ports.iter().filter(open).filter(move |p| seen.insert(p.port));
+        let ports = ports.map(|p| Served { offer: Offer { id: port_id(p.port), service: None, name: p.label() }, port: p.port });
         files.into_iter().chain(system).chain(ports).collect()
     }
 
@@ -803,11 +883,12 @@ impl Engine {
                 program: p.program.clone(),
                 allowed: tunnel.allowed.contains(&AllowedPort { port: p.port, program: p.program.clone() }),
                 running: true,
+                web: p.web.is_some(),
             })
             .collect();
         for a in &tunnel.allowed {
             if !ports.iter().any(|p| p.port == a.port && p.program == a.program) {
-                ports.push(PortView { port: a.port, program: a.program.clone(), allowed: true, running: false });
+                ports.push(PortView { port: a.port, program: a.program.clone(), allowed: true, running: false, web: false });
             }
         }
         ports.sort_by(|a, b| (a.port, &a.program).cmp(&(b.port, &b.program)));
@@ -823,6 +904,7 @@ impl Engine {
             link: machine.and_then(Machine::path).map(|p| p.link),
             offers: offers.collect(),
             shared: shared.collect(),
+            web: tunnel.web,
             ports,
             receive: tunnel.receive,
             accepts: offered().any(|o| o.id == DROP),
@@ -835,9 +917,9 @@ impl Engine {
     }
 
     pub(super) fn sending_view(&self) -> Option<SendingView> {
-        let (pair, percent, failed) = self.tunnels.sending.clone()?;
+        let Sending { pair, percent, failed, queued } = self.tunnels.sending.clone()?;
         let id = self.device_of(&pair)?.id.clone();
-        Some(SendingView { name: self.name(&id), percent, failed })
+        Some(SendingView { name: self.name(&id), percent, failed, queued })
     }
 
     pub(super) fn pairing_view(&self, id: &str) -> Option<PairingView> {
@@ -931,9 +1013,9 @@ pub enum TunnelEvent {
         device: Option<DeviceId>,
         card: Card,
     },
-    /// 传文件的进度：配对标识、百分比、是否停下来等用户处理。没有在传时为空。
+    /// 传文件的进度。没有在传时为空。
     Sending {
-        now: Option<(String, u8, bool)>,
+        now: Option<Sending>,
     },
     /// 收下了对方拖过来的一批文件。
     Received {
@@ -973,9 +1055,10 @@ pub enum TunnelEffect {
         pair: String,
         conn: Option<ConnId>,
     },
+    /// 开放给对方的服务。为空表示断开着，与“连着但什么都不开放”不同：收到一半的文件要留着接着传。
     Serve {
         pair: String,
-        served: Vec<Served>,
+        served: Option<Vec<Served>>,
     },
     /// 只为这些服务监听入口，附上次用的端口。
     Listen {

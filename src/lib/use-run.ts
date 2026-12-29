@@ -14,7 +14,7 @@ export function useRun() {
       if (!command) return false;
       const error = await run(command);
       if (error) tell(errorText(lang, error), true);
-      else if (command.type.startsWith("copy")) tell(t.copied);
+      else if (command.type.startsWith("copy") || (command.type === "tunnel" && command.action.kind === "copy")) tell(t.copied);
       return !error;
     },
     [lang, t, tell],

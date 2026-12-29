@@ -155,6 +155,16 @@ pub struct ServiceFailure {
 pub struct LocalPort {
     pub port: u16,
     pub program: String,
+    /// 认出是网页开发服务时，它的名称，例如 `vite`。
+    #[serde(default)]
+    pub web: Option<String>,
+}
+
+impl LocalPort {
+    /// 给人看的名称。
+    pub fn label(&self) -> String {
+        format!("{} {}", self.web.as_ref().unwrap_or(&self.program), self.port)
+    }
 }
 
 /// 本机打开的服务。
@@ -207,6 +217,8 @@ pub struct PortView {
     pub program: String,
     pub allowed: bool,
     pub running: bool,
+    /// 认出是网页开发服务，由总开关决定开不开放。
+    pub web: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +234,8 @@ pub struct TunnelView {
     pub offers: Vec<OfferView>,
     /// 向对方开放的系统服务。
     pub shared: Vec<ShareView>,
+    /// 是否自动开放网页开发服务。
+    pub web: bool,
     pub ports: Vec<PortView>,
     /// 是否收下对方拖过来的文件。
     pub receive: bool,
@@ -238,6 +252,8 @@ pub struct SendingView {
     pub percent: u8,
     /// 停下来了，等用户决定要不要再试。
     pub failed: bool,
+    /// 后面还排着几批。
+    pub queued: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +264,8 @@ pub enum PairStep {
     /// 等用户在终端里登录。
     Terminal,
     Checking,
+    /// 对方没有打开远程登录。打开后自动继续。
+    WaitingLogin,
     /// 对方没有 VNCue，等用户决定要不要装上。
     AskInstall,
     Installing,
@@ -260,7 +278,7 @@ pub enum PairStep {
 #[serde(rename_all = "camelCase")]
 pub enum PairError {
     Unreachable,
-    /// 对方没有打开远程登录。
+    /// 对方没有打开远程登录。改为等待，不会显示给用户。
     LoginOff,
     /// 主机公钥和以前的不同。
     HostKey,
@@ -285,6 +303,18 @@ pub enum PairError {
 pub struct PairingView {
     pub step: PairStep,
     pub error: Option<PairError>,
+}
+
+/// 自动得到的连接信息，不写入偏好。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AutoConnection {
+    /// 配对时得知的登录用户名。没有配对时为空，由系统决定。
+    pub user: Option<String>,
+    pub port: u16,
+    /// 名称唯一对应的 Tailscale 节点。
+    pub tailnet: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +348,10 @@ pub struct DeviceView {
     pub changed_fingerprint: Option<String>,
     /// 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
     pub auto_open_needs_trust: bool,
+    /// 没有填写时自动采用的连接信息。
+    pub auto: AutoConnection,
+    /// 改用有线时会先关掉现在的窗口。还连着别的 Mac 时不关。
+    pub replaces: bool,
     /// 没有配对时为空。
     pub tunnel: Option<TunnelView>,
     pub pairing: Option<PairingView>,
@@ -447,6 +481,8 @@ pub struct TailnetNode {
     pub name: String,
     pub address: String,
     pub online: bool,
+    /// 与这台 Mac 属于同一个 Tailscale 用户。
+    pub mine: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,15 +558,6 @@ pub struct Push {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum PushBody {
-    Snapshot {
-        snapshot: Box<Snapshot>,
-    },
-    Navigate {
-        page: crate::command::Page,
-        device: Option<DeviceId>,
-    },
-    /// 有未保存的编辑，请用户决定后再关闭。
-    AskClose {
-        quit: bool,
-    },
+    Snapshot { snapshot: Box<Snapshot> },
+    Navigate { page: crate::command::Page, device: Option<DeviceId> },
 }

@@ -3,10 +3,10 @@ import { setBridge } from "./bridge";
 import type { Command, CommandError, Point, Push } from "./contract";
 import { errorText, failureText, reasonText, texts } from "./i18n";
 import { getSnapshot, receiver, resetLive } from "./live";
-import { saveDraft } from "./save";
+import { addDevice, saveDevice } from "./save";
 import { runs, silences, ticks, toSeries } from "./series";
 import { fromEvent, toCaps } from "./shortcut";
-import { isDirty, merge, openDraft, resolve, toDraft, useUi } from "./ui";
+import { resolve, useUi } from "./ui";
 
 const snap = (window: number, seq: number, version: number): Push => ({ window, seq, body: { type: "snapshot", snapshot: base({ version }) } });
 
@@ -50,77 +50,41 @@ describe("页面定位", () => {
   });
 });
 
-describe("草稿合并", () => {
+describe("自动保存", () => {
   const d = device("a", "A", "usb", 1);
-  const draft = openDraft(d);
-  const mine = { ...draft, value: { ...draft.value, name: "我的" } };
-  it("互不相干的修改自动合并", () => {
-    const { value, conflicts } = merge(mine, { ...draft.base, sshUser: "sam" });
-    expect(conflicts).toEqual([]);
-    expect(value).toMatchObject({ name: "我的", sshUser: "sam" });
+  it("别处同时改过时，以最新的为底再存，只覆盖自己改的那一项", async () => {
+    const sent: Extract<Command, { type: "saveDevice" }>[] = [];
+    const current = { ...d.config, rev: 7, name: "别处", sshUser: "sam" };
+    setBridge({
+      ...demoBridge("wired"),
+      run: async (c) => {
+        if (c.type !== "saveDevice") return;
+        sent.push(c);
+        if (c.baseRev !== 7) throw { type: "conflict", current } satisfies CommandError;
+      },
+    });
+    expect(await saveDevice(d.config, { name: "我的" })).toBeNull();
+    expect(sent.map((c) => c.baseRev)).toEqual([d.config.rev, 7]);
+    expect(sent[1]!.draft).toMatchObject({ name: "我的", sshUser: "sam", makeDefault: false });
   });
-  it("同一字段两边都改过才算冲突，输入仍保留", () => {
-    const { value, conflicts } = merge(mine, { ...draft.base, name: "别处" });
-    expect(conflicts).toEqual(["name"]);
-    expect(value.name).toBe("我的");
-    expect(merge(mine, { ...draft.base, name: "我的" }).conflicts).toEqual([]);
+  it("一直有冲突时不会没完没了", async () => {
+    const run = vi.fn(async () => Promise.reject({ type: "conflict", current: d.config } satisfies CommandError));
+    setBridge({ ...demoBridge("wired"), run });
+    expect((await saveDevice(d.config, { name: "我的" }))?.type).toBe("conflict");
+    expect(run).toHaveBeenCalledTimes(4);
   });
-  it("改回原样就不算有改动", () => {
-    expect(isDirty(draft)).toBe(false);
-    expect(isDirty(mine)).toBe(true);
-    expect(isDirty({ ...draft, value: toDraft(d.config) })).toBe(false);
-  });
-  it("只有用户要求时才提交“设为默认”，合并后仍然保留", async () => {
-    const star = device("a", "A", "usb", 1, { isDefault: true });
-    const save = async (change: Partial<typeof draft.value>) => {
-      const sent: Extract<Command, { type: "saveDevice" }>[] = [];
-      setBridge({
-        ...demoBridge("wired"),
-        run: async (c) => {
-          if (c.type !== "saveDevice") return;
-          sent.push(c);
-          if (c.baseRev !== 1) throw { type: "conflict", current: { ...star.config, rev: 1, sshUser: "sam" } } satisfies CommandError;
-        },
-      });
-      const opened = openDraft(star);
-      useUi.getState().setDraft("a", { ...opened, rev: 0, value: { ...opened.value, ...change } });
-      expect(await saveDraft("a")).toBeNull();
-      return sent.map((c) => c.draft);
-    };
-    expect(await save({ name: "我的" })).toMatchObject([{ makeDefault: false }, { name: "我的", sshUser: "sam", makeDefault: false }]);
-    expect(await save({ makeDefault: true })).toMatchObject([{ makeDefault: true }, { sshUser: "sam", makeDefault: true }]);
-  });
-  it("保存途中又改了内容时，只留下还没保存的部分", async () => {
-    for (const fresh of [true, false]) {
-      const d = device("a", "A", "usb", 1);
-      const show = (config: typeof d.config) => receiver(() => {}, () => {})({ window: 1, seq: 1, body: { type: "snapshot", snapshot: base({ devices: [{ ...d, config }] }) } });
-      show(d.config);
-      const type = (change: Partial<typeof draft.value>) => {
-        const now = useUi.getState().drafts.a ?? openDraft(d);
-        useUi.getState().setDraft("a", { ...now, value: { ...now.value, ...change } });
-      };
-      const sent: string[] = [];
-      let rev = d.config.rev;
-      let saved = d.config;
-      setBridge({
-        ...demoBridge("wired"),
-        run: async (c) => {
-          if (c.type !== "saveDevice") return;
-          if (c.baseRev !== rev) throw { type: "conflict", current: saved } satisfies CommandError;
-          // 主进程会去掉多余的空格。
-          saved = { ...d.config, rev: ++rev, name: c.draft.name.trim(), sshUser: c.draft.sshUser || null };
-          sent.push(`${c.draft.name}/${c.draft.sshUser}/${c.draft.makeDefault}`);
-          if (sent.length === 1) type({ sshUser: "sam" });
-          if (fresh) show(saved);
-        },
-      });
-      type({ name: "工作室 ", makeDefault: true });
-      expect(await saveDraft("a")).toBeNull();
-      expect(useUi.getState().drafts.a?.value).toMatchObject({ sshUser: "sam", makeDefault: false });
-      expect(await saveDraft("a")).toBeNull();
-      expect(useUi.getState().drafts.a).toBeUndefined();
-      expect(saved).toMatchObject({ name: "工作室", sshUser: "sam" });
-      expect(sent.at(-1)).toMatch(/sam\/false$/);
+  it("添加后转到新设备的页面，快照先到后到都一样", async () => {
+    for (const early of [true, false]) {
+      let seq = 0;
+      const receive = receiver(() => {}, () => {});
+      const show = (devices: (typeof d)[]) => receive({ window: 1, seq: ++seq, body: { type: "snapshot", snapshot: base({ devices, version: seq }) } });
+      show([d]);
+      const added = device("b", "B", "wifi", 40);
+      useUi.getState().go("find");
+      setBridge({ ...demoBridge("wired"), run: async () => void (early && show([d, added])) });
+      expect(await addDevice({ type: "addDevice", host: "b.local" })).toBeNull();
+      if (!early) show([d, added]);
+      expect(useUi.getState()).toMatchObject({ page: "device", device: "b" });
       resetLive();
     }
   });

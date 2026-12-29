@@ -2,12 +2,13 @@ import { type ReactNode, useEffect, useState } from "react";
 import { AppIcon } from "@/components/app-icon";
 import { Sheet } from "@/components/dialogs";
 import { Icon, type IconName } from "@/components/icon";
-import { Screen } from "@/components/layout";
+import { Group, Screen } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import type { UpdateState } from "@/lib/contract";
 import { useSnapshot } from "@/lib/live";
 import { useT } from "@/lib/text";
 import { useRun } from "@/lib/use-run";
+import { Flag } from "./settings";
 
 function Badge({ icon, className }: { icon: IconName; className: string }) {
   return (
@@ -126,6 +127,11 @@ export function AboutPage() {
           {line}
         </p>
         <div className="flex h-[60px] gap-2 pt-[18px]">{actions}</div>
+        {u.kind !== "manualOnly" && (
+          <Group className="mt-4 w-[300px] text-left">
+            <Flag icon="refresh" title={t.autoUpdate} name="autoUpdate" />
+          </Group>
+        )}
       </div>
       <Button variant="link" size="link" onClick={() => setLicenses(true)}>
         {t.licenses}

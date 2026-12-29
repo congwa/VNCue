@@ -8,7 +8,8 @@ use vncue_core::view::UpdateState;
 
 pub const DOWNLOAD: &str = "https://www.npmjs.com/package/@cong_wa/vncue";
 const SOURCE: Option<(&str, &str)> = match (option_env!("VNCUE_UPDATE_URL"), option_env!("VNCUE_UPDATE_PUBKEY")) {
-    (Some(url), Some(key)) => Some((url, key)),
+    // 发布流程没有配置时，变量存在但是空的。
+    (Some(url), Some(key)) if !url.is_empty() && !key.is_empty() => Some((url, key)),
     _ => None,
 };
 
@@ -41,10 +42,24 @@ fn report(handle: &Handle, state: UpdateState) {
     handle.facts(move |f| f.update = state);
 }
 
-/// 只在用户主动检查时访问更新源。
+/// 用户主动检查，每一步都让用户看到。
 pub fn check(app: &AppHandle, handle: &Handle) {
+    if configured() {
+        report(handle, UpdateState::Checking);
+        look(app, handle, false);
+    }
+}
+
+/// 在后台检查，有新版本就下载好，只等用户点一次。没有新版本或没连上时不打扰。
+pub fn refresh(app: &AppHandle, handle: &Handle, now: &UpdateState) {
+    let resting = matches!(now, UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed | UpdateState::Available { .. });
+    if configured() && resting {
+        look(app, handle, true);
+    }
+}
+
+fn look(app: &AppHandle, handle: &Handle, quiet: bool) {
     let Some((url, key)) = SOURCE else { return };
-    report(handle, UpdateState::Checking);
     let (app, handle) = (app.clone(), handle.clone());
     async_runtime::spawn(async move {
         let result = async {
@@ -56,8 +71,12 @@ pub fn check(app: &AppHandle, handle: &Handle) {
             Ok(Some(update)) => {
                 let version = update.version.clone();
                 with(&app, |i| i.found = Some(update));
+                if quiet {
+                    return download(&app, &handle);
+                }
                 UpdateState::Available { version }
             }
+            _ if quiet => return,
             Ok(None) => UpdateState::UpToDate,
             Err(_) => UpdateState::Failed,
         };

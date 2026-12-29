@@ -29,16 +29,15 @@ pub fn start(parts: &Parts) {
         test.run().await;
         let _ = writeln!(test.log, "failed: {}", test.failed);
         let _ = std::fs::write(test.out.join("result.txt"), &test.log);
-        // 最后模拟注销：有未保存的编辑也直接退出。进程应在几秒内结束，数据目录里不留 `vncue.sock`。
+        // 最后模拟注销。进程应在几秒内结束，数据目录里不留 `vncue.sock`。
         test.windows.show(Page::Settings, None);
         test.until("document.querySelectorAll('main [role=radio]').length === 3").await;
-        test.windows.set_dirty(true);
-        system_quit(Some(*b"rlgo"));
+        system_quit();
     });
 }
 
-/// 给自己发一个系统的退出事件。带原因的是注销，不带的相当于从程序坞退出。
-fn system_quit(reason: Option<[u8; 4]>) {
+/// 给自己发一个系统的退出事件，原因是注销。
+fn system_quit() {
     on_main(move || unsafe {
         let code = u32::from_be_bytes;
         let target = NSAppleEventDescriptor::currentProcessDescriptor();
@@ -47,10 +46,8 @@ fn system_quit(reason: Option<[u8; 4]>) {
             appleEventWithEventClass: code(*b"aevt"), eventID: code(*b"quit"), targetDescriptor: &*target,
             returnID: -1_i16, transactionID: 0_i32,
         ];
-        if let Some(reason) = reason {
-            let reason = NSAppleEventDescriptor::descriptorWithTypeCode(code(reason));
-            let _: () = msg_send![&*event, setAttributeDescriptor: &*reason, forKeyword: code(*b"why?")];
-        }
+        let reason = NSAppleEventDescriptor::descriptorWithTypeCode(code(*b"rlgo"));
+        let _: () = msg_send![&*event, setAttributeDescriptor: &*reason, forKeyword: code(*b"why?")];
         let _ = event.sendEventWithOptions_timeout_error(NSAppleEventSendOptions::NoReply, 5.0);
     });
 }
@@ -199,7 +196,7 @@ impl Test {
 
         self.languages().await;
         self.permissions().await;
-        self.unsaved().await;
+        self.autosave().await;
         self.rounds().await;
     }
 
@@ -234,33 +231,23 @@ impl Test {
         self.check(&format!("越权命令和外部地址被拒绝 {r}"), r.matches("denied").count() == 6 && r.contains("ok:allowed"));
     }
 
-    async fn unsaved(&mut self) {
+    /// 改了名称不用点保存，关掉窗口也在。
+    async fn autosave(&mut self) {
+        let open = "document.querySelectorAll('main section button').length >= 2";
         self.windows.show(Page::Device, None);
-        self.until("document.querySelectorAll('main section button').length >= 2").await;
+        self.until(open).await;
         self.click("main section button", -1).await;
-        self.until("!!document.querySelector('form input')").await;
-        self.js("{const e=document.querySelector('form input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'改过的名称');e.dispatchEvent(new Event('input',{bubbles:true}))}").await;
-        self.until("!!document.querySelector('form button[type=submit]')").await;
-        sleep(Duration::from_millis(100)).await;
-        let _ = self.window().map(|w| w.close());
-        let asked = self.until("!!document.querySelector('[role=dialog]')").await;
-        self.check("有改动时先询问，不直接关闭", asked && self.window().is_some());
-        self.shot("7-unsaved").await;
-        // 取消后从程序坞退出，同样先询问。
-        self.click("[role=dialog] button", 1).await;
-        let canceled = self.until("!document.querySelector('[role=dialog]')").await;
-        system_quit(None);
-        let asked = self.until("!!document.querySelector('[role=dialog]')").await;
+        self.until("!!document.querySelector('main input')").await;
+        self.js("{const e=document.querySelector('main input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'改过的名称');e.dispatchEvent(new Event('input',{bubbles:true}))}").await;
         sleep(Duration::from_secs(1)).await;
-        self.check("从程序坞退出时先询问，应用仍在", canceled && asked && self.window().is_some());
-        self.click("[role=dialog] button", 1).await;
-        self.until("!document.querySelector('[role=dialog]')").await;
+        self.shot("7-more").await;
         let _ = self.window().map(|w| w.close());
-        self.until("!!document.querySelector('[role=dialog]')").await;
-        // 放弃改动
-        self.click("[role=dialog] button", 0).await;
         let closed = self.closed().await;
-        self.check("放弃后窗口销毁", closed);
+        self.windows.show(Page::Device, None);
+        let kept = self.until("document.querySelector('main h1')?.innerText === '改过的名称'").await;
+        self.check("改动自动保存，窗口直接关闭", closed && kept);
+        let _ = self.window().map(|w| w.close());
+        self.closed().await;
     }
 
     async fn rounds(&mut self) {
@@ -290,7 +277,7 @@ impl Test {
                 self.closed().await;
             } else {
                 // 关闭途中立即重开。
-                self.windows.close(false);
+                let _ = self.window().map(|w| w.close());
             }
         }
         sleep(Duration::from_millis(500)).await;

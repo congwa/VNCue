@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef } from "react";
 import { useT } from "@/lib/text";
 import { Icon, type IconName } from "./icon";
 import { Button } from "./ui/button";
@@ -59,16 +59,19 @@ export function Row({ icon, title, note, warn, children, htmlFor }: { icon?: Ico
   );
 }
 
-export function RowButton({ icon, children, onClick }: { icon: IconName; children: ReactNode; onClick: () => void }) {
+/** 整行可点。`value` 是右侧的当前值，`action` 是点了会做什么，写了就不再画箭头。 */
+export function RowButton({ icon, children, value, action, label, onClick }: { icon: IconName; children: ReactNode; value?: string; action?: string; label?: string; onClick: (e: MouseEvent) => void }) {
   return (
     <button
       type="button"
+      aria-label={label}
       onClick={onClick}
       className="flex min-h-[46px] w-full items-center gap-3 px-3.5 py-2 text-left outline-none first:rounded-t-xl last:rounded-b-xl hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
     >
       <Icon name={icon} className="text-muted-foreground" />
-      <span className="flex-1">{children}</span>
-      <Icon name="right" size={14} className="text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {(value ?? action) && <span className="max-w-[50%] truncate text-muted-foreground">{value ?? action}</span>}
+      {!action && <Icon name="right" size={14} className="text-muted-foreground" />}
     </button>
   );
 }

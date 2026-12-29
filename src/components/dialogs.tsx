@@ -1,13 +1,12 @@
 import { cn } from "cn";
 import { type ReactNode, useEffect, useId, useState } from "react";
-import type { DeviceDraft, DeviceView } from "@/lib/contract";
+import type { DeviceView } from "@/lib/contract";
 import { labelOf } from "@/lib/actions";
-import { bridge } from "@/lib/bridge";
-import { errorText, policyName, type Texts } from "@/lib/i18n";
+import { errorText } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
-import { cancelConflict, saveDraft, settleConflict, useConflict } from "@/lib/save";
+import { addDevice } from "@/lib/save";
 import { useLang, useT } from "@/lib/text";
-import { type Field, isDirty, run, useUi } from "@/lib/ui";
+import { run, useUi } from "@/lib/ui";
 import { useRun } from "@/lib/use-run";
 import { Icon } from "./icon";
 import {
@@ -30,14 +29,6 @@ export function Sheet({ open, onClose, title, note, children, footer, width = "s
       <DialogContent
         showCloseButton={false}
         className={width}
-        onOpenAutoFocus={(e) => {
-          // 默认聚焦在推荐的按钮上，避免回车误触“放弃”。
-          const target = (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-autofocus]");
-          if (target) {
-            e.preventDefault();
-            target.focus();
-          }
-        }}
         {...(note ? {} : { "aria-describedby": undefined })}>
         <DialogHeader className="gap-1 text-left">
           <DialogTitle>{title}</DialogTitle>
@@ -74,7 +65,6 @@ export function Confirm({ open, onClose, title, note, action, danger, onConfirm,
 export function RemoveDialog({ d, onClose }: { d: DeviceView | null; onClose: () => void }) {
   const t = useT();
   const submit = useRun();
-  const setDraft = useUi((u) => u.setDraft);
   const go = useUi((u) => u.go);
   return (
     <Confirm
@@ -85,10 +75,7 @@ export function RemoveDialog({ d, onClose }: { d: DeviceView | null; onClose: ()
       action={t.removeConfirm}
       danger
       onConfirm={async () => {
-        if (d && (await submit({ type: "remove", device: d.config.id }))) {
-          setDraft(d.config.id, null);
-          go("home", null);
-        }
+        if (d && (await submit({ type: "remove", device: d.config.id }))) go("home", null);
       }}
     >
       <div className="grid place-items-center">{d && <Icon name={d.config.icon} size={72} weight={0.85} />}</div>
@@ -166,7 +153,7 @@ export function FingerprintDialog({ d, open, onClose }: { d: DeviceView; open: b
   );
 }
 
-export function ManualDialog({ open, onClose }: { open: boolean; onClose: (added: boolean) => void }) {
+export function ManualDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useT();
   const lang = useLang();
   const [host, setHost] = useState("");
@@ -181,22 +168,22 @@ export function ManualDialog({ open, onClose }: { open: boolean; onClose: (added
     }
   }, [open]);
   const submit = async () => {
-    const error = await run({ type: "addManual", host: host.trim(), name: name.trim() });
+    const error = await addDevice({ type: "addManual", host: host.trim(), name: name.trim() });
     if (error) setProblem(errorText(lang, error));
-    else onClose(true);
+    else onClose();
   };
   return (
     <Sheet
       open={open}
-      onClose={() => onClose(false)}
+      onClose={onClose}
       title={t.addManually}
       footer={
         <>
-          <Button variant="secondary" onClick={() => onClose(false)}>
+          <Button variant="secondary" onClick={onClose}>
             {t.cancel}
           </Button>
           <Button type="submit" form="manual" disabled={!host.trim()}>
-            {t.add}
+            {t.openScreen}
           </Button>
         </>
       }
@@ -221,116 +208,6 @@ export function ManualDialog({ open, onClose }: { open: boolean; onClose: (added
           {problem}
         </div>
       </form>
-    </Sheet>
-  );
-}
-
-/** 关闭窗口或退出前，有编辑没保存。 */
-export function UnsavedDialog() {
-  const t = useT();
-  const s = useSnapshot();
-  const { asking, ask, drafts } = useUi();
-  const go = useUi((u) => u.go);
-  const lang = useLang();
-  const tell = useUi((u) => u.tell);
-  const dirty = Object.keys(drafts).filter((id) => isDirty(drafts[id]!));
-  const names = s.devices.filter((d) => dirty.includes(d.config.id)).map(labelOf);
-  const leave = () => {
-    const quit = asking?.quit ?? false;
-    ask(null);
-    void bridge().close(quit);
-  };
-  const save = async () => {
-    for (const id of dirty) {
-      const error = await saveDraft(id);
-      if (error) {
-        ask(null);
-        go("device", id, "more");
-        const message = errorText(lang, error);
-        if (message) tell(message, true);
-        return;
-      }
-    }
-    leave();
-  };
-  return (
-    <Sheet
-      open={asking !== null}
-      onClose={() => ask(null)}
-      width="sm:max-w-[360px]"
-      title={t.unsavedTitle}
-      note={t.unsavedNote(names.join("、"))}
-      footer={
-        <>
-          <Button variant="destructive" className="mr-auto" onClick={leave}>
-            {t.discard}
-          </Button>
-          <Button variant="secondary" onClick={() => ask(null)}>
-            {t.cancel}
-          </Button>
-          <Button data-autofocus onClick={() => void save()}>
-            {t.save}
-          </Button>
-        </>
-      }
-    />
-  );
-}
-
-function fieldName(t: Texts, f: Field): string {
-  return { name: t.name, route: t.route, sshUser: t.sshUser, sshPort: t.sshPort, share: t.share, tailnet: t.tailscale }[f];
-}
-
-export function ConflictDialog() {
-  const t = useT();
-  const lang = useLang();
-  const conflict = useConflict((c) => c.conflict);
-  const draft = useUi((u) => (conflict ? u.drafts[conflict.device] : undefined));
-  const [mine, setMine] = useState<Record<string, boolean>>({});
-  useEffect(() => {
-    setMine(Object.fromEntries((conflict?.fields ?? []).map((f) => [f, true])));
-  }, [conflict]);
-  if (!conflict || !draft) return null;
-  const show = (v: DeviceDraft, f: Field): string => {
-    if (f === "route") return v.route ? policyName(lang, v.route) : t.followDefault;
-    if (f === "tailnet") return v.tailnet ? (v.tailnet.kind === "node" ? v.tailnet.name : v.tailnet.address) : t.notLinked;
-    return String(v[f] ?? "") || t.empty;
-  };
-  return (
-    <Sheet
-      open
-      onClose={cancelConflict}
-      width="sm:max-w-[380px]"
-      title={t.conflictTitle(conflict.fields.map((f) => fieldName(t, f)).join("、"))}
-      footer={
-        <>
-          <Button variant="secondary" onClick={cancelConflict}>
-            {t.cancel}
-          </Button>
-          <Button onClick={() => settleConflict(mine)}>{t.save}</Button>
-        </>
-      }
-    >
-      {conflict.fields.map((f) => (
-        <div key={f} role="radiogroup" aria-label={fieldName(t, f)} className="flex flex-col gap-2">
-          {[true, false].map((own) => (
-            <button
-              key={String(own)}
-              type="button"
-              role="radio"
-              aria-checked={(mine[f] ?? true) === own}
-              onClick={() => setMine((m) => ({ ...m, [f]: own }))}
-              className={cn(
-                "flex min-h-14 flex-col justify-center rounded-xl px-4 py-2 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-                (mine[f] ?? true) === own ? "inset-ring-2 inset-ring-primary" : "inset-ring inset-ring-edge",
-              )}
-            >
-              <span className="text-[15px] font-semibold">{show(own ? draft.value : conflict.current, f)}</span>
-              <span className="text-xs text-muted-foreground">{own ? t.conflictMine : t.conflictTheirs}</span>
-            </button>
-          ))}
-        </div>
-      ))}
     </Sheet>
   );
 }

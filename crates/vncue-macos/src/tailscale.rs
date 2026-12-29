@@ -18,11 +18,21 @@ struct Status {
     backend_state: String,
     #[serde(default)]
     peer: Option<HashMap<String, Peer>>,
+    #[serde(rename = "Self", default)]
+    own: Option<Own>,
+}
+
+#[derive(Deserialize)]
+struct Own {
+    #[serde(rename = "UserID", default)]
+    user: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Peer {
+    #[serde(rename = "UserID", default)]
+    user: Option<i64>,
     #[serde(rename = "ID")]
     id: String,
     #[serde(default)]
@@ -59,6 +69,7 @@ fn parse(json: &[u8]) -> TailnetState {
         "NeedsLogin" | "NoState" => return TailnetState::SignedOut,
         _ => return TailnetState::Stopped,
     }
+    let me = status.own.and_then(|o| o.user);
     let mut nodes: Vec<TailnetNode> = status
         .peer
         .unwrap_or_default()
@@ -67,7 +78,7 @@ fn parse(json: &[u8]) -> TailnetState {
         .filter_map(|p| {
             let address = p.ips?.into_iter().find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())?;
             let name = p.dns_name.split('.').next().filter(|n| !n.is_empty()).unwrap_or(&p.host_name).to_owned();
-            Some(TailnetNode { id: p.id, name, address, online: p.online })
+            Some(TailnetNode { id: p.id, name, address, online: p.online, mine: me.is_some() && p.user == me })
         })
         .collect();
     nodes.sort_by_key(|n| (!n.online, n.name.clone()));
@@ -80,11 +91,11 @@ mod tests {
 
     #[test]
     fn reads_only_macs_with_addresses() {
-        let json = br#"{"BackendState":"Running","Peer":{
-            "a":{"ID":"n1","HostName":"Mini","DNSName":"mini.example.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.9","fd7a:115c:a1e0::9"],"Online":true},
+        let json = br#"{"BackendState":"Running","Self":{"UserID":7},"Peer":{
+            "a":{"ID":"n1","UserID":7,"HostName":"Mini","DNSName":"mini.example.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.9","fd7a:115c:a1e0::9"],"Online":true},
             "b":{"ID":"n2","HostName":"phone","DNSName":"","OS":"iOS","TailscaleIPs":["100.64.0.10"],"Online":true},
             "c":{"ID":"n3","HostName":"old","DNSName":"","OS":"macOS","TailscaleIPs":null}}}"#;
-        let expected = TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online: true };
+        let expected = TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online: true, mine: true };
         assert_eq!(parse(json), TailnetState::Running(vec![expected]));
     }
 

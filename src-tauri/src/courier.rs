@@ -1,13 +1,16 @@
 //! 把拖进来的文件送到另一台：断线后等隧道恢复再接着传，算出进度，直到成功、失败或取消。
-//! 一次只传一批。
+//! 一次只传一批，后面的排队。还没有配对时先收着，配对完再传。
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
+use vncue_core::engine::Sending;
 use vncue_core::parcel::{Ready, Target, Trouble};
 use vncue_core::text::Lang;
 use vncue_macos::power::Awake;
@@ -21,6 +24,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const OFF_LIMIT: Duration = Duration::from_secs(4);
 /// 取消后，给对方留这么久清理。
 const FAREWELL: Duration = Duration::from_secs(2);
+/// 等配对的文件收这么久，之后用户多半已经不记得了。
+const HOLD: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -45,6 +50,8 @@ pub struct Status {
     pub total: u64,
     /// 估计还要多少秒。
     pub left: Option<u64>,
+    /// 后面还排着几批。
+    pub queued: usize,
 }
 
 impl Status {
@@ -73,7 +80,29 @@ struct Job {
     load: Arc<tokio::sync::Mutex<Option<Load>>>,
 }
 
-type Tell = dyn Fn(Option<(String, u8, bool)>) + Send + Sync;
+/// 排着队，还没开始传的一批。
+struct Batch {
+    pair: String,
+    to: String,
+    roots: Vec<PathBuf>,
+    what: String,
+}
+
+/// 还没有配对时放下的一批。
+struct Held {
+    at: Instant,
+    roots: Vec<PathBuf>,
+    what: String,
+}
+
+#[derive(Default)]
+struct Work {
+    job: Option<Job>,
+    queue: VecDeque<Batch>,
+    held: Vec<Held>,
+}
+
+type Tell = dyn Fn(Option<Sending>) + Send + Sync;
 
 struct Shared {
     tunnels: Tunnels,
@@ -81,7 +110,9 @@ struct Shared {
     /// 可以传给谁，以及界面现在用哪种语言。
     targets: watch::Sender<(Lang, Vec<Target>)>,
     status: watch::Sender<Option<Status>>,
-    job: Mutex<Option<Job>>,
+    work: Mutex<Work>,
+    /// 队伍的长度。改状态时要用，那时不一定能拿到 `work`。
+    queued: AtomicUsize,
     tell: Box<Tell>,
 }
 
@@ -90,25 +121,46 @@ pub struct Courier(Arc<Shared>);
 
 impl Courier {
     /// 须在 tokio 运行时中调用。`tell` 在百分比或状态变化时调用，参数与 `TunnelEvent::Sending` 相同。
-    pub fn new(tunnels: Tunnels, tell: impl Fn(Option<(String, u8, bool)>) + Send + Sync + 'static) -> Self {
+    pub fn new(tunnels: Tunnels, tell: impl Fn(Option<Sending>) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Shared {
             tunnels,
             runtime: Handle::current(),
             targets: watch::Sender::default(),
             status: watch::Sender::default(),
-            job: Mutex::default(),
+            work: Mutex::default(),
+            queued: AtomicUsize::new(0),
             tell: Box::new(tell),
         }))
     }
 
-    /// 更新可以传给谁。
+    /// 更新可以传给谁。刚配对好时，接着传之前收下的。
     pub fn aim(&self, lang: Lang, targets: Vec<Target>) {
+        let first = targets.iter().find(|t| t.ready == Ready::Yes).cloned();
         let now = (lang, targets);
         self.0.targets.send_if_modified(|old| {
             let changed = *old != now;
             *old = now;
             changed
         });
+        let held = {
+            let mut work = self.work();
+            work.held.retain(|h| h.at.elapsed() < HOLD);
+            if first.is_some() { std::mem::take(&mut work.held) } else { vec![] }
+        };
+        if let Some(to) = first {
+            for h in held {
+                self.start(&to, h.roots, h.what);
+            }
+        }
+    }
+
+    /// 还没有配对，先收着。
+    pub fn hold(&self, roots: Vec<PathBuf>, what: String) {
+        self.work().held.push(Held { at: Instant::now(), roots, what });
+    }
+
+    pub fn holding(&self) -> bool {
+        !self.work().held.is_empty()
     }
 
     pub fn targets(&self) -> (Lang, Vec<Target>) {
@@ -119,63 +171,95 @@ impl Courier {
         self.0.status.borrow().clone()
     }
 
-    fn job(&self) -> std::sync::MutexGuard<'_, Option<Job>> {
-        self.0.job.lock().unwrap_or_else(|e| e.into_inner())
+    fn work(&self) -> std::sync::MutexGuard<'_, Work> {
+        self.0.work.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 上一批还没传完时不开始，返回假。
-    pub fn start(&self, to: &Target, roots: Vec<PathBuf>, what: String) -> bool {
-        let mut job = self.job();
-        if roots.is_empty() || self.0.status.borrow().as_ref().is_some_and(Status::busy) {
-            return false;
-        }
+    fn busy(&self) -> bool {
+        self.0.status.borrow().as_ref().is_some_and(Status::busy)
+    }
+
+    /// 开始传。上一批还没传完时排在后面；上一批没传成的，不再重试。
+    pub fn start(&self, to: &Target, roots: Vec<PathBuf>, what: String) {
+        let mut work = self.work();
+        work.queue.push_back(Batch { pair: to.pair.clone(), to: to.name.clone(), roots, what });
+        if self.busy() { self.recount(&work) } else { self.next(&mut work) }
+    }
+
+    /// 传排在最前面的一批。
+    fn next(&self, work: &mut Work) {
+        let Some(Batch { pair, to, roots, what }) = work.queue.pop_front() else { return };
+        self.0.queued.store(work.queue.len(), Ordering::Relaxed);
         let new = Job { cancel: CancellationToken::new(), roots, load: Arc::default() };
-        let status = Status { pair: to.pair.clone(), to: to.name.clone(), what, stage: Stage::Preparing, sent: 0, total: 0, left: None };
-        self.run(&new, status);
-        *job = Some(new);
-        true
+        self.run(&new, Status { pair, to, what, stage: Stage::Preparing, sent: 0, total: 0, left: None, queued: 0 });
+        work.job = Some(new);
+    }
+
+    /// 队伍变长了，正在传的那一批不受影响。
+    fn recount(&self, work: &Work) {
+        let queued = work.queue.len();
+        self.0.queued.store(queued, Ordering::Relaxed);
+        self.0.status.send_modify(|s| {
+            if let Some(s) = s {
+                s.queued = queued;
+            }
+        });
+        self.tell();
     }
 
     pub fn retry(&self) {
-        let mut job = self.job();
+        let mut work = self.work();
         let status = self.status().filter(Status::failed);
-        if let (Some(job), Some(status)) = (job.as_mut(), status) {
+        if let (Some(job), Some(status)) = (work.job.as_mut(), status) {
             job.cancel = CancellationToken::new();
             self.run(job, Status { stage: Stage::Preparing, left: None, ..status });
         }
     }
 
-    /// 停止传输。已经停下来的不再提示。
+    /// 停止这一批，接着传后面的。已经停下来的不再提示。
     pub fn cancel(&self) {
-        let mut job = self.job();
-        if self.0.status.borrow().as_ref().is_some_and(Status::busy) {
-            if let Some(job) = &*job {
+        let mut work = self.work();
+        if self.busy() {
+            if let Some(job) = &work.job {
                 job.cancel.cancel();
             }
         } else {
-            *job = None;
+            work.job = None;
             self.set(None);
+            self.next(&mut work);
         }
     }
 
     /// 应用要退出，告诉对方不用保留了。
     pub async fn stop(&self) {
-        let load = self.job().as_ref().map(|j| {
-            j.cancel.cancel();
-            j.load.clone()
-        });
+        let load = {
+            let mut work = self.work();
+            work.queue.clear();
+            work.job.as_ref().map(|j| {
+                j.cancel.cancel();
+                j.load.clone()
+            })
+        };
         if let Some(load) = load {
             let _ = timeout(Duration::from_millis(500), load.lock()).await;
         }
     }
 
-    fn set(&self, status: Option<Status>) {
-        let key = |s: &Option<Status>| s.as_ref().map(|s| (s.stage.clone(), s.percent()));
-        let shown = status.as_ref().filter(|s| s.busy() || s.failed()).map(|s| (s.pair.clone(), s.percent(), s.failed()));
+    fn set(&self, mut status: Option<Status>) {
+        if let Some(s) = &mut status {
+            s.queued = self.0.queued.load(Ordering::Relaxed);
+        }
+        let key = |s: &Option<Status>| s.as_ref().map(|s| (s.stage.clone(), s.percent(), s.queued));
         let old = self.0.status.send_replace(status);
         if key(&old) != key(&self.0.status.borrow()) {
-            (self.0.tell)(shown);
+            self.tell();
         }
+    }
+
+    fn tell(&self) {
+        let shown = |s: &Status| Sending { pair: s.pair.clone(), percent: s.percent(), failed: s.failed(), queued: s.queued };
+        let now = self.0.status.borrow().as_ref().filter(|s| s.busy() || s.failed()).map(shown);
+        (self.0.tell)(now);
     }
 
     fn run(&self, job: &Job, mut status: Status) {
@@ -203,6 +287,11 @@ impl Courier {
                 Err(Stop::Canceled | Stop::Lost) => Stage::Canceled,
             };
             this.set(Some(status));
+            // 没传成时停在这里，等用户决定。期间用户可能已经开始了新的一批。
+            let mut work = this.work();
+            if !this.busy() && !this.status().is_some_and(|s| s.failed()) {
+                this.next(&mut work);
+            }
         });
     }
 

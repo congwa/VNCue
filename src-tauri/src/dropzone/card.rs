@@ -30,6 +30,8 @@ pub enum Phase {
     Send,
     Done,
     Fail,
+    /// 收下了，等用户配对。
+    Pair,
 }
 
 impl Phase {
@@ -39,7 +41,7 @@ impl Phase {
             Phase::Idle | Phase::Drag | Phase::Catch => 0.0,
             Phase::Send => 3.0,
             Phase::Done => 3.2,
-            Phase::Fail => 10.0,
+            Phase::Fail | Phase::Pair => 10.0,
         }
     }
 }
@@ -94,6 +96,8 @@ pub struct Card {
     targets: Vec<Target>,
     what: String,
     status: Option<Status>,
+    /// 有收下的文件在等配对。
+    held: bool,
     mouse: (f64, f64),
     wanted: bool,
     away: f64,
@@ -144,6 +148,7 @@ impl Default for Card {
             targets: vec![],
             what: String::new(),
             status: None,
+            held: false,
             mouse: (CX, -10.0),
             wanted: false,
             away: 0.0,
@@ -154,8 +159,8 @@ impl Default for Card {
 }
 
 impl Card {
-    pub fn busy(&self) -> bool {
-        self.phase == Phase::Catch || self.status.as_ref().is_some_and(Status::busy)
+    fn busy(&self) -> bool {
+        self.status.as_ref().is_some_and(Status::busy)
     }
 
     /// 可以传给谁，以及用哪种语言说。
@@ -164,13 +169,11 @@ impl Card {
         (self.lang, self.targets) = (lang, targets);
     }
 
-    /// 文件碰到了图标。上一批还没传完时，只展开看看进度。
+    /// 文件碰到了图标。
     pub fn reach(&mut self, names: &[String]) {
-        if self.busy() {
-            return self.reopen();
-        }
         if self.phase != Phase::Drag {
             (self.phase, self.t, self.progress, self.ring) = (Phase::Drag, 0.0, 0.0, None);
+            self.ghost = None;
         }
         self.what = self.lang.items(names);
         (self.waiting, self.wanted, self.away, self.released) = (true, true, 0.0, 0.0);
@@ -208,15 +211,17 @@ impl Card {
             0 => inside(self.mouse, CARD, 8.0).then_some(0),
             n => (0..n).find(|i| inside(self.mouse, row(*i), 0.0)),
         };
-        at.filter(|i| self.targets.get(*i).is_some_and(|t| t.ready == Ready::Yes))
+        at.filter(|i| self.targets.is_empty() || self.targets.get(*i).is_some_and(|t| t.ready == Ready::Yes))
+    }
+
+    /// 在这里松手会不会收下。还没有配对时也收下，等配对完再传。
+    pub fn takes(&self, on_icon: bool) -> bool {
+        self.target(on_icon).is_some() || self.targets.is_empty() && (on_icon || self.aimed().is_some())
     }
 
     /// 在这里松手会传给谁。直接落在图标上时，用排在最前面、能传的那台。
     pub fn target(&self, on_icon: bool) -> Option<Target> {
         let first = || self.targets.iter().position(|t| t.ready == Ready::Yes);
-        if self.busy() {
-            return None;
-        }
         self.targets.get(if on_icon { first() } else { self.aimed() }?).cloned()
     }
 
@@ -237,9 +242,18 @@ impl Card {
         }
     }
 
+    /// 还有没有收下的文件在等配对。
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+        if !held && self.phase == Phase::Pair {
+            self.follow(false);
+        }
+    }
+
     /// 画面跟上传输的状态。`tell` 表示要展开给用户看。
     fn follow(&mut self, tell: bool) {
         let next = match self.status.as_ref().map(|s| &s.stage) {
+            _ if self.held && !self.busy() => Phase::Pair,
             None | Some(Stage::Canceled) => Phase::Idle,
             Some(Stage::Failed(_)) => Phase::Fail,
             Some(Stage::Done) if tell => Phase::Done,
@@ -248,7 +262,7 @@ impl Card {
         };
         (self.phase, self.t) = (next, 0.0);
         self.stay = if tell { next.stay() } else { 0.0 };
-        self.waiting &= !tell;
+        self.waiting = next == Phase::Pair || self.waiting && !tell;
     }
 
     /// 重新展开，看看进度。
@@ -278,6 +292,7 @@ impl Card {
         match self.phase {
             Phase::Send => Some(self.lang.t(T::Cancel)),
             Phase::Fail => Some(self.lang.t(T::TryAgain)),
+            Phase::Pair => Some(self.lang.t(T::Pair)),
             _ => None,
         }
     }
@@ -334,7 +349,7 @@ impl Card {
                 }
             }
             Phase::Catch if self.ghost.is_none() && self.t > 0.75 => self.follow(true),
-            Phase::Send | Phase::Done | Phase::Fail => {
+            Phase::Send | Phase::Done | Phase::Fail | Phase::Pair => {
                 // 指针停在上面时不收，移开后也留一会儿。
                 self.stay = if self.hover() { self.stay.max(1.5) } else { (self.stay - dt).max(0.0) };
                 if self.phase == Phase::Done && self.stay <= 0.0 {
@@ -362,6 +377,7 @@ impl Card {
             match self.targets.first() {
                 None => Say::Unpaired,
                 Some(t) if t.ready != Ready::Yes => Say::NotReady(t),
+                Some(_) if self.aimed().is_some() && self.busy() => Say::Queue,
                 Some(_) if self.aimed().is_some() => Say::Over,
                 Some(t) => Say::Here(t),
             }
@@ -370,7 +386,7 @@ impl Card {
         } else if let Some(s) = &self.status {
             let (to, percent) = (s.to.as_str(), s.percent());
             match &s.stage {
-                Stage::Preparing | Stage::Sending => Say::Sending { to, percent, left: s.left },
+                Stage::Preparing | Stage::Sending => Say::Sending { to, percent, left: s.left, queued: s.queued },
                 Stage::Asking => Say::Asking { to },
                 Stage::Paused => Say::Paused { percent },
                 Stage::Done => Say::Done { to },
@@ -436,7 +452,7 @@ pub mod tests {
     pub fn at(stage: Stage, sent: u64) -> Option<Status> {
         let (pair, to, what) = ("Mac mini".into(), "Mac mini".into(), "合同.pdf".into());
         let left = (stage == Stage::Sending).then_some(8);
-        Some(Status { pair, to, what, stage, sent, total: 100, left })
+        Some(Status { pair, to, what, stage, sent, total: 100, left, queued: 0 })
     }
 
     /// 从图标滑到卡片中间再松手，然后把指针移开。
@@ -506,9 +522,17 @@ pub mod tests {
         c.hear(at(Stage::Sending, 1));
         run(&mut c, 7.0, false);
         assert!(c.phase == Phase::Send && !c.visible());
-        // 再拖东西上来时只看进度，不接收。
+        // 再拖东西上来时排在后面。
         c.reach(&["b".into()]);
-        assert!(c.phase == Phase::Send && c.wants_open() && c.target(true).is_none());
+        run(&mut c, 0.5, true);
+        c.point((240.0, 90.0));
+        run(&mut c, 0.1, true);
+        assert!(c.text() == ("松手就排上".into(), "b".into()) && c.takes(true));
+        c.catch();
+        c.point((900.0, 600.0));
+        c.hear(at(Stage::Sending, 42).map(|s| Status { queued: 1, ..s }));
+        run(&mut c, 2.0, false);
+        assert_eq!(c.text(), ("正在传到 Mac mini".into(), "42%，后面还有 1 批".into()));
         run(&mut c, 9.0, false);
         assert!(!c.visible());
         c.hear(at(Stage::Done, 100));
@@ -559,16 +583,38 @@ pub mod tests {
     #[test]
     fn nothing_is_taken_without_a_ready_mac() {
         for (targets, title) in [
-            (vec![], "先配对一台 Mac"),
             (vec![target("Mac mini", Ready::Offline)], "Mac mini 还没有连上"),
             (vec![target("Mac mini", Ready::Off)], "Mac mini 不接收文件"),
         ] {
             let mut c = reached(targets);
             run(&mut c, 0.6, true);
             c.point((CX, 80.0));
-            assert!(c.target(true).is_none() && c.target(false).is_none() && c.wants_open());
+            assert!(!c.takes(true) && !c.takes(false) && c.wants_open());
             assert_eq!(c.text().0, title);
         }
+    }
+
+    #[test]
+    fn files_wait_for_pairing() {
+        let mut c = reached(vec![]);
+        run(&mut c, 0.6, true);
+        assert!(c.takes(true) && !c.takes(false));
+        c.point((CX, 80.0));
+        assert!(c.takes(false) && c.target(false).is_none());
+        c.hold(true);
+        c.catch();
+        run(&mut c, 2.0, false);
+        assert_eq!(c.text(), ("先配对，再传过去".into(), "配对完接着传“合同.pdf”".into()));
+        assert_eq!((c.action(), c.clicked((320.0, 110.0))), (Some("配对"), Some(Phase::Pair)));
+        c.point((900.0, 600.0));
+        run(&mut c, 12.0, false);
+        assert!(!c.visible());
+        // 配对好了，接着传。
+        c.aim(Lang::Zh, one());
+        c.hold(false);
+        c.hear(at(Stage::Preparing, 0));
+        run(&mut c, 0.5, false);
+        assert!(c.phase == Phase::Send && c.visible() && !c.waiting);
     }
 
     #[test]

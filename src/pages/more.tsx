@@ -1,49 +1,46 @@
-import { type ReactNode, useEffect, useId, useState } from "react";
-import { FingerprintDialog, RemoveDialog } from "@/components/dialogs";
-import { Group, Heading, Row, Screen } from "@/components/layout";
+import { useEffect, useId, useRef, useState } from "react";
+import { RemoveDialog } from "@/components/dialogs";
+import { Group, Heading, Row, RowButton, Screen } from "@/components/layout";
 import { RouteSelect } from "@/components/route-select";
-import { TunnelSettings } from "@/components/tunnel";
+import { PortList, TunnelSettings } from "@/components/tunnel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import type { DeviceDraft, DeviceView, InvalidInput, Tailnet } from "@/lib/contract";
+import type { CommandError, DeviceDraft, DeviceView, TunnelView } from "@/lib/contract";
 import { errorText } from "@/lib/i18n";
 import { useSnapshot } from "@/lib/live";
-import { saveDraft } from "@/lib/save";
+import { saveDevice } from "@/lib/save";
 import { useLang, useT } from "@/lib/text";
-import { isDirty, openDraft, run, useUi } from "@/lib/ui";
+import { run, useUi } from "@/lib/ui";
+import { useRun } from "@/lib/use-run";
+
+/** 停下来这么久就保存。离开输入框、按回车或换页时马上保存。 */
+const PAUSE = 300;
+
+/** 选好就保存，失败时在底部说明。 */
+function useSave(d: DeviceView) {
+  const lang = useLang();
+  const tell = useUi((u) => u.tell);
+  return async (change: Partial<DeviceDraft>) => {
+    const error = await saveDevice(d.config, change);
+    if (error) tell(errorText(lang, error), true);
+  };
+}
 
 export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (open: boolean) => void }) {
   const s = useSnapshot();
   const t = useT();
-  const lang = useLang();
-  const id = d.config.id;
+  const submit = useRun();
+  const save = useSave(d);
   const go = useUi((u) => u.go);
-  const setDraft = useUi((u) => u.setDraft);
-  const saved = useUi((u) => u.drafts[id]);
-  const draft = saved ?? openDraft(d);
-  const dirty = isDirty(draft);
-  const [failed, setFailed] = useState("");
-  const [trust, setTrust] = useState(false);
   const [removing, setRemoving] = useState(false);
-
+  const { id, name, route, sshUser, sshPort, share, tailnet, tailnetOff } = d.config;
+  const custom = !!sshUser || sshPort !== null || !!share || tailnet !== null || tailnetOff;
   useEffect(() => () => onRoutesOpen(false), [onRoutesOpen]);
 
-  const edit = (change: Partial<DeviceDraft>, port = draft.port) => {
-    setFailed("");
-    const next = { ...draft, value: { ...draft.value, ...change }, port, bad: undefined };
-    setDraft(id, isDirty(next) ? next : null);
-  };
-  const save = async () => {
-    const error = await saveDraft(id);
-    if (error && error.type !== "invalid" && error.type !== "conflict") setFailed(errorText(lang, error));
-  };
-  const field = (name: InvalidInput) => (draft.bad === name ? errorText(lang, { type: "invalid", field: name }) : undefined);
-  const v = draft.value;
-
   return (
-    <Screen id={`more:${id}`}>
+    <Screen id={`more:${id}`} className="gap-3.5">
       <Heading
         onBack={() => go("device", id)}
         right={
@@ -54,120 +51,170 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
       >
         {t.more}
       </Heading>
-      <form
-        className="flex flex-1 flex-col gap-3.5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        <Group>
-          <TextRow icon="mini" title={t.name} value={v.name} error={field("name")} onChange={(name) => edit({ name })} />
-          <Row icon="route" title={t.route}>
-            <RouteSelect label={t.route} value={v.route} device={d} follow={s.settings.defaultRoute} onOpenChange={onRoutesOpen} onChange={(route) => edit({ route })} />
-          </Row>
-          <Row icon="star" title={t.setDefault}>
-            <Switch aria-label={t.setDefault} checked={d.isDefault || v.makeDefault} disabled={d.isDefault} onCheckedChange={(makeDefault) => edit({ makeDefault })} />
-          </Row>
-        </Group>
-        <Group>
-          <TextRow icon="terminal" title={t.sshUser} value={v.sshUser} placeholder={t.currentUser} error={field("user")} onChange={(sshUser) => edit({ sshUser })} />
-          <TextRow
-            icon="key"
-            title={t.sshPort}
-            value={draft.port}
-            placeholder="22"
-            width="w-20"
-            numeric
-            error={field("port")}
-            onChange={(text) => {
-              const port = text.replace(/\D/g, "").slice(0, 5);
-              edit({ sshPort: port ? Number(port) : null }, port);
-            }}
-          />
-          <Row icon="check" title={t.sshFingerprint} note={d.config.sshFingerprint ? t.verified : undefined}>
-            <Button variant="secondary" size="sm" onClick={() => setTrust(true)}>
-              {t.verify}
-            </Button>
-          </Row>
-        </Group>
-        <Group>
-          <TextRow icon="folder" title={t.share} value={v.share} placeholder={t.chooseOnOpen} error={field("share")} onChange={(share) => edit({ share })} />
-          <TailnetRow value={v.tailnet} error={field("host")} onChange={(tailnet) => edit({ tailnet })} />
-        </Group>
-        <TunnelSettings d={d} />
-        <div className="flex-1" />
-        <div className="flex min-h-[30px] items-center justify-end gap-2">
-          {failed && (
-            <span role="alert" className="flex-1 text-attention-text">
-              {failed}
-            </span>
-          )}
-          {dirty && (
-            <>
-              <Button variant="secondary" onClick={() => setDraft(id, null)}>
-                {t.discard}
-              </Button>
-              <Button type="submit">{t.save}</Button>
-            </>
-          )}
-        </div>
-      </form>
-      <FingerprintDialog d={d} open={trust} onClose={() => setTrust(false)} />
+      <Group>
+        <TextRow icon="mini" title={t.name} value={name} onSave={(name) => saveDevice(d.config, { name })} />
+        <Row icon="route" title={t.route}>
+          <RouteSelect label={t.route} value={route} device={d} follow={s.settings.defaultRoute} onOpenChange={onRoutesOpen} onChange={(route) => void save({ route })} />
+        </Row>
+        <Row icon="star" title={t.setDefault}>
+          <Switch aria-label={t.setDefault} checked={d.isDefault} disabled={d.isDefault} onCheckedChange={() => void submit({ type: "setDefault", device: id })} />
+        </Row>
+      </Group>
+      <Group>
+        <RowButton icon="terminal" value={custom ? t.custom : t.automaticShort} onClick={() => go("device", id, "info")}>
+          {t.connection}
+        </RowButton>
+      </Group>
+      <TunnelSettings d={d} />
       <RemoveDialog d={removing ? d : null} onClose={() => setRemoving(false)} />
     </Screen>
   );
 }
 
-function TextRow(p: { icon: Parameters<typeof Row>[0]["icon"]; title: string; value: string; placeholder?: string; error?: string; width?: string; numeric?: boolean; onChange: (v: string) => void }): ReactNode {
-  const id = useId();
+/** 平时不用填，配对或系统会给出。 */
+export function InfoPage({ d }: { d: DeviceView }) {
+  const t = useT();
+  const go = useUi((u) => u.go);
+  const { id, sshUser, sshPort, share } = d.config;
   return (
-    <Row icon={p.icon} title={p.title} note={p.error} warn htmlFor={id}>
+    <Screen id={`info:${id}`} className="gap-3.5">
+      <Heading onBack={() => go("device", id, "more")}>{t.connection}</Heading>
+      <Group>
+        <TextRow icon="terminal" title={t.sshUser} note={t.sshUserNote} value={sshUser ?? ""} placeholder={d.auto.user ? t.autoValue(d.auto.user) : t.automaticShort} onSave={(sshUser) => saveDevice(d.config, { sshUser })} />
+        <TextRow
+          icon="key"
+          title={t.sshPort}
+          value={sshPort?.toString() ?? ""}
+          placeholder={t.autoValue(d.auto.port)}
+          clean={(text) => text.replace(/\D/g, "").slice(0, 5)}
+          onSave={async (text) => {
+            const port = text ? Number(text) : null;
+            if (port !== null && (port < 1 || port > 65535)) return { type: "invalid", field: "port" };
+            return saveDevice(d.config, { sshPort: port });
+          }}
+        />
+        <TextRow icon="folder" title={t.share} value={share ?? ""} placeholder={t.chooseOnOpen} onSave={(share) => saveDevice(d.config, { share })} />
+        <TailnetRow d={d} />
+      </Group>
+    </Screen>
+  );
+}
+
+export function PortsPage({ d, tunnel }: { d: DeviceView; tunnel: TunnelView }) {
+  const t = useT();
+  const go = useUi((u) => u.go);
+  const { id } = d.config;
+  return (
+    <Screen id={`ports:${id}`} className="gap-3.5">
+      <Heading onBack={() => go("device", id, "more")}>{t.otherPorts}</Heading>
+      <h2 className="px-3.5 text-xs text-muted-foreground">{t.everyUser}</h2>
+      <PortList device={id} tunnel={tunnel} />
+    </Screen>
+  );
+}
+
+type TextRowProps = {
+  icon?: Parameters<typeof Row>[0]["icon"];
+  title: string;
+  note?: string;
+  value: string;
+  placeholder?: string;
+  autoFocus?: boolean;
+  /** 只留下能输入的字符，用于数字。 */
+  clean?: (text: string) => string;
+  onSave: (text: string) => Promise<CommandError | null>;
+};
+
+/** 自动保存的一行文字。没有通过时原处说明，输入保留。 */
+function TextRow(p: TextRowProps) {
+  const id = useId();
+  const lang = useLang();
+  // 为空时显示已保存的值。
+  const [text, setText] = useState<string | null>(null);
+  const [problem, setProblem] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latest = useRef({ text, ...p });
+  latest.current = { ...p, text };
+
+  const save = async (leaving: boolean) => {
+    clearTimeout(timer.current);
+    const { text, value, onSave } = latest.current;
+    if (text === null) return;
+    const error = text === value ? null : await onSave(text);
+    // 等待期间又改过，由下一次保存来处理。
+    if (latest.current.text !== text) return;
+    setProblem(error ? errorText(lang, error) : "");
+    // 主进程会去掉多余的空格，离开以后再换成它保存的样子。
+    if (!error && leaving) setText(null);
+  };
+  const flush = useRef(save);
+  flush.current = save;
+  useEffect(() => () => void flush.current(false), []);
+
+  return (
+    <Row icon={p.icon} title={p.title} note={problem || p.note} warn={!!problem} htmlFor={id}>
       <Input
         id={id}
-        className={p.width ?? "w-[220px]"}
-        value={p.value}
+        className="w-[220px]"
+        value={text ?? p.value}
         placeholder={p.placeholder}
-        aria-invalid={!!p.error}
-        inputMode={p.numeric ? "numeric" : undefined}
+        autoFocus={p.autoFocus}
+        aria-invalid={!!problem}
+        inputMode={p.clean ? "numeric" : undefined}
         autoComplete="off"
         autoCorrect="off"
         autoCapitalize="off"
         spellCheck={false}
-        onChange={(e) => p.onChange(e.target.value)}
+        onChange={(e) => {
+          setText(p.clean ? p.clean(e.target.value) : e.target.value);
+          setProblem("");
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => void flush.current(false), PAUSE);
+        }}
+        onBlur={() => void save(true)}
+        onKeyDown={(e) => {
+          // 按住 ⌘ 时接下来可能是关窗或退出，先存好。
+          if ((e.key === "Enter" || e.key === "Meta") && !e.nativeEvent.isComposing) void save(false);
+        }}
       />
     </Row>
   );
 }
 
-const NONE = "none";
+const AUTO = "auto";
+const OFF = "off";
 const MANUAL = "manual";
 
-function TailnetRow({ value, error, onChange }: { value: Tailnet | null; error?: string; onChange: (v: Tailnet | null) => void }) {
+function TailnetRow({ d }: { d: DeviceView }) {
   const { tailnet } = useSnapshot();
   const t = useT();
-  const id = useId();
+  const save = useSave(d);
   useEffect(() => {
     void run({ type: "refreshTailnet" });
   }, []);
+  const { tailnet: value, tailnetOff } = d.config;
+  // 选了填写地址，但还没有填好。
+  const [typing, setTyping] = useState(false);
   const nodes = tailnet.kind === "running" ? tailnet.nodes : [];
   const linked = value?.kind === "node" ? value : null;
   const state = { notInstalled: t.tailnetMissing, signedOut: t.tailnetSignedOut, stopped: t.tailnetStopped, running: undefined }[tailnet.kind];
+  const manual = typing || value?.kind === "address";
   const pick = (key: string) => {
-    if (key === NONE) return onChange(null);
-    if (key === MANUAL) return onChange({ kind: "address", address: "" });
+    setTyping(key === MANUAL);
+    if (key === MANUAL) return;
     const node = nodes.find((n) => n.id === key);
-    if (node) onChange({ kind: "node", id: node.id, name: node.name });
+    void save({ tailnet: node ? { kind: "node", id: node.id, name: node.name } : null, tailnetOff: key === OFF });
   };
   return (
     <>
       <Row icon="globe" title={t.tailscale} note={state}>
-        <Select value={value === null ? NONE : value.kind === "address" ? MANUAL : value.id} onValueChange={pick}>
+        <Select value={manual ? MANUAL : (linked?.id ?? (tailnetOff ? OFF : AUTO))} onValueChange={pick}>
           <SelectTrigger aria-label={t.tailscale} className="max-w-[260px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={NONE}>{t.notLinked}</SelectItem>
+            <SelectItem value={AUTO}>{d.auto.tailnet ? t.autoValue(d.auto.tailnet) : t.automaticShort}</SelectItem>
+            <SelectItem value={OFF}>{t.tailnetUnused}</SelectItem>
             {linked && !nodes.some((n) => n.id === linked.id) && <SelectItem value={linked.id}>{linked.name}</SelectItem>}
             {nodes.map((n) => (
               <SelectItem key={n.id} value={n.id}>
@@ -178,10 +225,18 @@ function TailnetRow({ value, error, onChange }: { value: Tailnet | null; error?:
           </SelectContent>
         </Select>
       </Row>
-      {value?.kind === "address" && (
-        <Row title={t.tailnetAddress} note={error} warn htmlFor={id}>
-          <Input id={id} className="w-[220px]" value={value.address} placeholder="100.64.0.8" aria-invalid={!!error} spellCheck={false} autoComplete="off" onChange={(e) => onChange({ kind: "address", address: e.target.value })} />
-        </Row>
+      {manual && (
+        <TextRow
+          title={t.tailnetAddress}
+          value={value?.kind === "address" ? value.address : ""}
+          placeholder="100.64.0.8"
+          autoFocus={typing}
+          onSave={async (address) => {
+            const error = await saveDevice(d.config, { tailnet: address.trim() ? { kind: "address", address } : null, tailnetOff: false });
+            if (!error) setTyping(false);
+            return error;
+          }}
+        />
       )}
     </>
   );

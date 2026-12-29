@@ -18,7 +18,7 @@
 - Uses a direct cable first when one is plugged in, and Wi-Fi when it isn't. Tailscale is also supported.
 - Opens Screen Sharing, an SSH terminal and shared folders from one menu.
 - Saves several Macs.
-- With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself.
+- With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself. Web dev servers on the other Mac show up automatically, one click away.
 - Once paired, drag files onto the menu bar icon to send them to the other Mac's Downloads. A broken transfer picks up where it stopped.
 - Shows the reason and what to do when a connection fails.
 
@@ -43,7 +43,7 @@ Requires a Mac with Apple silicon and macOS 14 or later.
    ```
 
 3. On the other Mac, turn on System Settings › General › Sharing › Screen Sharing.
-4. Click the menu bar icon and choose Find a Mac.
+4. VNCue starts searching as soon as it opens. Click Open Screen Sharing when it finds your Mac. After that, connect from the menu bar icon.
 
 To upgrade, run `npm install -g @cong_wa/vncue@latest`, then `vncue`. To uninstall, run `vncue uninstall`, then `npm uninstall -g @cong_wa/vncue`.
 

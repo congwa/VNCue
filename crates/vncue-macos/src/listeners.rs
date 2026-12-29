@@ -75,10 +75,94 @@ fn own_ports() -> Vec<LocalPort> {
             continue;
         }
         if let Some(program) = program(pid) {
-            found.extend(ports.into_iter().map(|port| (port, program.clone())));
+            let args = args(pid);
+            found.extend(ports.into_iter().map(|port| (port, program.clone(), web(&program, &args, port))));
         }
     }
-    found.into_iter().map(|(port, program)| LocalPort { port, program }).collect()
+    found.into_iter().map(|(port, program, web)| LocalPort { port, program, web }).collect()
+}
+
+/// 常见的网页开发工具，以及命令行里出现哪个词就是它。
+const TOOLS: [(&str, &str); 27] = [
+    ("vite", "vite"),
+    ("next", "next"),
+    ("next-server", "next"),
+    ("nuxt", "nuxt"),
+    ("nuxi", "nuxt"),
+    ("astro", "astro"),
+    ("remix", "remix"),
+    ("react-router", "react-router"),
+    ("react-scripts", "react-scripts"),
+    ("webpack", "webpack"),
+    ("webpack-dev-server", "webpack"),
+    ("vue-cli-service", "vue"),
+    ("ng", "angular"),
+    ("parcel", "parcel"),
+    ("storybook", "storybook"),
+    ("gatsby", "gatsby"),
+    ("docusaurus", "docusaurus"),
+    ("eleventy", "eleventy"),
+    ("wrangler", "wrangler"),
+    ("hugo", "hugo"),
+    ("jekyll", "jekyll"),
+    ("rails", "rails"),
+    ("runserver", "django"),
+    ("flask", "flask"),
+    ("uvicorn", "uvicorn"),
+    ("streamlit", "streamlit"),
+    ("http.server", "python"),
+];
+/// 不认识的脚本，要同时用这些语言运行、并监听常用的开发端口才算。
+const RUNTIMES: [&str; 5] = ["node", "bun", "deno", "ruby", "php"];
+/// 调试端口能执行任意代码，热更新端口单独打开没有用，都不算。
+const NOT_WEB: [u16; 13] = [9222, 9229, 9230, 9231, 9232, 9233, 9234, 9235, 9236, 9237, 9238, 9239, 24678];
+
+fn dev_port(port: u16) -> bool {
+    matches!(port, 3000..=3010 | 4200 | 4321 | 5173..=5180 | 8000 | 8080)
+}
+
+/// 认出网页开发服务，返回给人看的名称。拿不准就不认，由用户在“其他端口”里自己打开。
+fn web(program: &str, args: &[String], port: u16) -> Option<String> {
+    if NOT_WEB.contains(&port) {
+        return None;
+    }
+    // 解释器要看它运行哪个脚本，别的程序只看自己的名称，后面的参数可能是文件名或别的内容。
+    let script = RUNTIMES.contains(&program) || program.to_lowercase().starts_with("python");
+    let words = args.iter().filter(|a| !a.starts_with('-')).take(if script { 4 } else { 1 });
+    let known = words.flat_map(|a| a.split_whitespace().take(3)).find_map(|word| {
+        let name = Path::new(word).file_name()?.to_str()?;
+        let name = [".js", ".mjs", ".cjs"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name);
+        TOOLS.iter().find(|(key, _)| *key == name).map(|(_, tool)| *tool).or_else(|| packaged(word))
+    });
+    if let Some(tool) = known {
+        return Some(tool.into());
+    }
+    let php = program == "php" && args.iter().any(|a| a == "-S");
+    (php || RUNTIMES.contains(&program) && dev_port(port)).then(|| program.to_owned())
+}
+
+/// 从 `node_modules/<包名>/` 里认出工具，入口脚本不一定与包同名。
+fn packaged(path: &str) -> Option<&'static str> {
+    let package = path.rsplit_once("/node_modules/")?.1.split('/').next()?;
+    TOOLS.iter().find(|(key, _)| *key == package).map(|(_, tool)| *tool)
+}
+
+/// 进程的命令行。读不到时为空。
+fn args(pid: i32) -> Vec<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut raw = vec![0u8; 64 * 1024];
+    let mut len = raw.len();
+    let got = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, raw.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    if got != 0 { vec![] } else { parse_args(&raw[..len.min(raw.len())]) }
+}
+
+/// 开头是参数个数，接着是程序路径和补齐的零，再往后每个参数以零结尾。之后的环境变量不读。
+fn parse_args(raw: &[u8]) -> Vec<String> {
+    let Some((count, rest)) = raw.split_first_chunk::<4>() else { return vec![] };
+    let count = usize::try_from(i32::from_ne_bytes(*count)).unwrap_or(0);
+    let Some(end) = rest.iter().position(|b| *b == 0) else { return vec![] };
+    let Some(start) = rest[end..].iter().position(|b| *b != 0) else { return vec![] };
+    rest[end + start..].split(|b| *b == 0).take(count).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
 }
 
 fn own_pids() -> Vec<i32> {
@@ -126,10 +210,49 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_web_servers_and_leaves_the_rest_alone() {
+        let named = |line: &str, port| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            web(args[0].rsplit('/').next().unwrap(), &args, port)
+        };
+        for (line, port, want) in [
+            ("node /a/node_modules/.bin/vite --port 5199", 5199, Some("vite")),
+            ("node /a/node_modules/vite/bin/vite.js", 5173, Some("vite")),
+            ("node /a/node_modules/react-scripts/scripts/start.js", 3999, Some("react-scripts")),
+            ("next-server (v15.1.0)", 3000, Some("next")),
+            ("python3 -m http.server 8000", 8000, Some("python")),
+            ("python3 manage.py runserver", 8000, Some("django")),
+            ("node server.js", 3000, Some("node")),
+            ("php -S 0.0.0.0:47001", 47001, Some("php")),
+            ("node server.js", 47000, None),
+            ("node /a/node_modules/vite/bin/vite.js", 9229, None),
+            ("node --inspect server.js", 9229, None),
+            ("postgres -D /data/vite", 5432, None),
+            ("python3 -m jupyter lab", 8888, None),
+            ("redis-server", 6379, None),
+        ] {
+            assert_eq!(named(line, port).as_deref(), want, "{line} {port}");
+        }
+    }
+
+    #[test]
+    fn reads_the_arguments_of_a_running_program() {
+        let mut child = Command::new("/bin/sleep").args(["30"]).spawn().unwrap();
+        let found = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            args(child.id() as i32) == ["/bin/sleep", "30"]
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
+        assert!(parse_args(&[]).is_empty() && parse_args(&[1, 0, 0, 0, b'a']).is_empty());
+    }
+
+    #[test]
     fn finds_another_program_by_port() {
         let port = (20000..EPHEMERAL).find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok()).unwrap();
         let mut nc = Command::new("/usr/bin/nc").args(["-l", "127.0.0.1", &port.to_string()]).spawn().unwrap();
-        let wanted = LocalPort { port, program: "nc".into() };
+        let wanted = LocalPort { port, program: "nc".into(), web: None };
         let seen = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(30));
             own_ports().contains(&wanted)

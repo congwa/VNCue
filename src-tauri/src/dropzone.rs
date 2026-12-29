@@ -39,6 +39,8 @@ struct Zone {
     /// 图标有没有画成按下的样子。
     lit: Cell<bool>,
     courier: OnceCell<Courier>,
+    /// 用户在卡片上点了“配对”。
+    pair: OnceCell<Box<dyn Fn()>>,
 }
 
 fn with<T>(f: impl FnOnce(&Zone) -> T) -> Option<T> {
@@ -169,7 +171,7 @@ impl Zone {
     fn operation(&self, on_icon: bool) -> NSDragOperation {
         let mut card = self.card.borrow_mut();
         card.point(self.mouse());
-        if card.target(on_icon).is_some() { NSDragOperation::Copy } else { NSDragOperation::None }
+        if card.takes(on_icon) { NSDragOperation::Copy } else { NSDragOperation::None }
     }
 
     fn dropped(&self, on_icon: bool, files: Vec<PathBuf>) -> bool {
@@ -177,15 +179,19 @@ impl Zone {
         let to = {
             let mut card = self.card.borrow_mut();
             card.point(self.mouse());
+            if !card.takes(on_icon) {
+                return false;
+            }
             card.target(on_icon)
         };
-        let Some(to) = to else { return false };
         let what = courier.targets().0.items(&files.iter().map(|f| name(f)).collect::<Vec<_>>());
         self.image.replace(Some(NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&first.to_string_lossy()))));
-        if !courier.start(&to, files, what) {
-            return false;
+        match to {
+            Some(to) => courier.start(&to, files, what),
+            None => courier.hold(files, what),
         }
         self.change(|c| {
+            c.hold(courier.holding());
             c.hear(courier.status());
             c.catch();
         });
@@ -198,6 +204,7 @@ impl Zone {
         match on {
             Some(Phase::Send) => courier.cancel(),
             Some(Phase::Fail) => courier.retry(),
+            Some(Phase::Pair) => drop(self.pair.get().map(|f| f())),
             _ => {}
         }
     }
@@ -233,6 +240,7 @@ impl Zone {
             if let Some(courier) = self.courier.get() {
                 let (lang, targets) = courier.targets();
                 card.aim(lang, targets);
+                card.hold(courier.holding());
                 card.hear(courier.status());
             }
             card.point(self.mouse());
@@ -348,13 +356,17 @@ pub fn attach(button: &NSStatusBarButton, mtm: MainThreadMarker) {
         shown: Cell::default(),
         lit: Cell::default(),
         courier: OnceCell::new(),
+        pair: OnceCell::new(),
     };
     ZONE.with(|z| drop(z.set(zone)));
 }
 
-/// 准备好传输之后才接收文件。须在主线程调用。
-pub fn connect(courier: Courier) {
-    with(|z| drop(z.courier.set(courier)));
+/// 准备好传输之后才接收文件。`pair` 在用户点了卡片上的“配对”时调用。须在主线程调用。
+pub fn connect(courier: Courier, pair: impl Fn() + 'static) {
+    with(|z| {
+        let _ = z.courier.set(courier);
+        let _ = z.pair.set(Box::new(pair));
+    });
 }
 
 /// 传输有了变化。须在主线程调用。
@@ -364,6 +376,7 @@ pub fn changed() {
             let (status, (lang, targets)) = (courier.status(), courier.targets());
             z.change(|c| {
                 c.aim(lang, targets);
+                c.hold(courier.holding());
                 c.hear(status);
             });
         }

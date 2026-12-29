@@ -52,7 +52,7 @@ cargo fmt --all --check
 ```
 
 ```bash
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --features vncue-app/selftest --locked -- -D warnings
 ```
 
 ```bash
@@ -117,7 +117,7 @@ node scripts/check-bundle.mjs
 | 更新包签名 | `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
 | 应用内更新 | `VNCUE_UPDATE_URL`（HTTPS 的更新清单地址）、`VNCUE_UPDATE_PUBKEY` |
 
-后两行没有配置时，“关于”里只提供手动下载。更新签名密钥与苹果证书分开保管，不要提交到仓库。
+后两行没有配置时，“关于”里只提供手动下载。配置后应用每天检查一次，并在后台下载新版本。更新签名密钥与苹果证书分开保管，不要提交到仓库。
 
 ## 发布新版本
 

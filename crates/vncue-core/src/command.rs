@@ -52,8 +52,11 @@ pub enum Page {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum TunnelCommand {
+    /// `user` 是登录没成功后用户填写的登录用户名。
     Pair {
         device: DeviceId,
+        #[serde(default)]
+        user: Option<String>,
     },
     /// 取消进行中的配对，或收起失败的提示。
     CancelPair {
@@ -79,7 +82,12 @@ pub enum TunnelCommand {
         service: Service,
         on: bool,
     },
-    /// 是否允许对方访问一个开发服务。
+    /// 是否自动开放识别出来的网页开发服务。
+    Web {
+        device: DeviceId,
+        on: bool,
+    },
+    /// 是否允许对方访问其他端口。
     Allow {
         device: DeviceId,
         port: u16,
@@ -133,10 +141,11 @@ pub enum Command {
     CopySshCommand {
         device: DeviceId,
     },
-    AddDevices {
-        hosts: Vec<String>,
-        default: Option<String>,
+    /// 添加附近的一台，并打开它的屏幕共享。
+    AddDevice {
+        host: String,
     },
+    /// 按填写的主机名或地址添加，并打开屏幕共享。
     AddManual {
         host: String,
         name: String,

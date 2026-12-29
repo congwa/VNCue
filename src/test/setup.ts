@@ -1,7 +1,6 @@
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { resetLive } from "@/lib/live";
-import { useConflict } from "@/lib/save";
 import { useUi } from "@/lib/ui";
 
 // jsdom 没有实现 Radix 需要的这些接口。
@@ -23,5 +22,4 @@ afterEach(() => {
   cleanup();
   resetLive();
   useUi.setState(initial, true);
-  useConflict.setState({ conflict: null });
 });

@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import type { NearbyView, Page } from "@/lib/contract";
 import { useSnapshot } from "@/lib/live";
 import { useT } from "@/lib/text";
-import { run, useUi } from "@/lib/ui";
+import { addDevice } from "@/lib/save";
+import { useUi } from "@/lib/ui";
 import { labelOf } from "@/lib/actions";
 import { errorText } from "@/lib/i18n";
 import { useLang } from "@/lib/text";
@@ -39,7 +40,7 @@ export function Sidebar({ page, device }: { page: Page; device: string | null })
   const go = useUi((u) => u.go);
   const tell = useUi((u) => u.tell);
   const add = async (host: string) => {
-    const error = await run({ type: "addDevices", hosts: [host], default: null });
+    const error = await addDevice({ type: "addDevice", host });
     if (error) tell(errorText(lang, error), true);
   };
   // 附近的设备和收藏的，或彼此同名时，也写出主机名。

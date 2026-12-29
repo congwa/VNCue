@@ -16,7 +16,7 @@ VNCue is not notarized by Apple. This normally doesn’t happen with the npm ver
 ## A cable is connected but Wi-Fi is used
 
 - A new link needs a moment to get an address. The dots in the icon light up while VNCue waits.
-- An open session does not change route. End it, then choose Switch to Wired.
+- An open session does not change route by itself. Choose Switch to Wired to close the current window and open it again over the cable.
 - If Diagnostics shows no cable, try one that carries data. Some cables only charge.
 - After sleep, a cable that stayed plugged in needs a few seconds to be recognized again. If Diagnostics still shows no cable after half a minute, search again. If that does not help, unplug the cable and plug it back in.
 - When the wait runs out, you can keep waiting or use Wi-Fi. Change the time in Settings › Advanced.
@@ -39,7 +39,7 @@ The fingerprint saved in VNCue will not match either, and the Mac's page says th
 
 ## Nothing opens when I plug in
 
-All of these must be true: Open when plugged in is on for that Mac, its SSH fingerprint is verified, your screen is unlocked and no session is active. Starting VNCue, waking the Mac or closing the window yourself does not count as plugging in.
+All of these must be true: the Mac is paired, Open when plugged in is on for it, your screen is unlocked and no session is active. Starting VNCue, waking the Mac or closing the window yourself does not count as plugging in.
 
 If VNCue says the fingerprint couldn't be verified, check that Remote Login is on in the other Mac's Sharing settings. You can still click Open in the notification to connect yourself.
 
@@ -52,7 +52,10 @@ If VNCue says the fingerprint couldn't be verified, check that Remote Login is o
 | The other Mac's host key has changed | It was reinstalled or replaced. Pair again only if you are sure it's the same Mac |
 | The VNCue versions aren't compatible | Update both Macs |
 | Signed in, but the tunnel didn't connect | Check that Remote Login allows this account and that only you can write to `~/.ssh` on the other Mac |
+| Couldn't sign in, asks for the user name on that Mac | Run `whoami` in Terminal on the other Mac, enter the result and click Continue |
 | That account isn't logged in to the desktop | Log in to the desktop on the other Mac, then pair. VNCue runs in the desktop session |
+
+If a dev server is not listed, check that it is running and that Web dev servers is on under More on the other Mac. If it was not recognized, turn it on under Other ports there.
 
 When you open SSH through the tunnel, Terminal asks about the fingerprint again, because the address is now `127.0.0.1`.
 
@@ -60,9 +63,9 @@ When you open SSH through the tunnel, Terminal asks about the fingerprint again,
 
 | Message | What to do |
 |---|---|
-| Pair a Mac First | Files travel through the tunnel. Click Pair… on the device page |
+| Pair First, Then Send | Click Pair on the card. The files you dragged are sent once pairing is done |
 | The other Mac isn't connected | See The tunnel does not connect above |
-| The other Mac isn't accepting files | On that Mac, turn on Receive files dragged from the other Mac under More, or update its VNCue |
+| The other Mac isn't accepting files | On that Mac, turn on Send files here under More, or update its VNCue |
 | Can't Write to Downloads | On the other Mac, allow VNCue to use Downloads in System Settings › Privacy & Security › Files & Folders |
 | Can't Read a File | Check that VNCue on this Mac can open the file. Download files that exist only in the cloud first |
 

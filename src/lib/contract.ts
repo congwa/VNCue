@@ -26,7 +26,11 @@ peer: string, user: string, port: number, hostKey: string | null, auto: boolean,
 /**
  * 不开放给对方的系统服务。
  */
-hidden: Array<Service>, allowed: Array<AllowedPort>, 
+hidden: Array<Service>, 
+/**
+ * 自动开放识别出来的网页开发服务。
+ */
+web: boolean, allowed: Array<AllowedPort>, 
 /**
  * 是否收下对方拖过来的文件。
  */
@@ -56,13 +60,21 @@ route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: n
 /**
  * 读到过与保存的不同的指纹，核对前不连接。重启后仍然有效。
  */
-changedFingerprint: ChangedFingerprint | null, share: string | null, tailnet: Tailnet | null, tunnel: Tunnel | null, };
+changedFingerprint: ChangedFingerprint | null, share: string | null, 
+/**
+ * 为空时按名称自动对应，见 [`crate::engine::Engine`]。
+ */
+tailnet: Tailnet | null, 
+/**
+ * 不用 Tailscale 连接这台设备，也不自动对应。
+ */
+tailnetOff: boolean, tunnel: Tunnel | null, };
 
 export type DeviceDraft = { name: string, route: RoutePolicy | null, 
 /**
  * 用户在这份草稿里打开了“设为默认”。只能设为默认，不能取消。
  */
-makeDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, };
+makeDefault: boolean, sshUser: string, sshPort: number | null, share: string, tailnet: Tailnet | null, tailnetOff: boolean, };
 
 export type Appearance = "auto" | "light" | "dark";
 
@@ -70,17 +82,25 @@ export type Language = "auto" | "zh" | "en";
 
 export type Terminal = "terminal" | "copy";
 
-export type Settings = { launchAtLogin: boolean, shortcut: string | null, appearance: Appearance, defaultRoute: RoutePolicy, wiredWaitSecs: number, terminal: Terminal, iconAnimation: boolean, menuBarLatency: boolean, notifyChanges: boolean, language: Language, };
+export type Settings = { launchAtLogin: boolean, 
+/**
+ * 登录时启动已经由用户决定过，或自动打开过一次，之后不再自动改。
+ */
+loginDecided: boolean, shortcut: string | null, appearance: Appearance, defaultRoute: RoutePolicy, wiredWaitSecs: number, terminal: Terminal, iconAnimation: boolean, menuBarLatency: boolean, notifyChanges: boolean, language: Language, 
+/**
+ * 自动检查和下载更新，只在构建时配置了更新源才有作用。
+ */
+autoUpdate: boolean, };
 
-export type SettingChange = { "key": "launchAtLogin", "value": boolean } | { "key": "shortcut", "value": string | null } | { "key": "appearance", "value": Appearance } | { "key": "defaultRoute", "value": RoutePolicy } | { "key": "wiredWaitSecs", "value": number } | { "key": "terminal", "value": Terminal } | { "key": "iconAnimation", "value": boolean } | { "key": "menuBarLatency", "value": boolean } | { "key": "notifyChanges", "value": boolean } | { "key": "language", "value": Language };
+export type SettingChange = { "key": "launchAtLogin", "value": boolean } | { "key": "shortcut", "value": string | null } | { "key": "appearance", "value": Appearance } | { "key": "defaultRoute", "value": RoutePolicy } | { "key": "wiredWaitSecs", "value": number } | { "key": "terminal", "value": Terminal } | { "key": "iconAnimation", "value": boolean } | { "key": "menuBarLatency", "value": boolean } | { "key": "notifyChanges", "value": boolean } | { "key": "language", "value": Language } | { "key": "autoUpdate", "value": boolean };
 
 export type Via = { "kind": "best" } | { "kind": "wired" } | { "kind": "once", "link": Link } | { "kind": "whenWired" };
 
 export type Page = "home" | "find" | "all" | "device" | "diagnose" | "settings" | "about";
 
-export type TunnelCommand = { "kind": "pair", device: string, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, } | { "kind": "receive", device: string, on: boolean, } | { "kind": "showSend" } | { "kind": "retrySend" } | { "kind": "cancelSend" } | { "kind": "showReceived" };
+export type TunnelCommand = { "kind": "pair", device: string, user: string | null, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "web", device: string, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, } | { "kind": "receive", device: string, on: boolean, } | { "kind": "showSend" } | { "kind": "retrySend" } | { "kind": "cancelSend" } | { "kind": "showReceived" };
 
-export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevices", hosts: Array<string>, default: string | null, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "openSharingSettings" } | { "type": "installCli" } | { "type": "tunnel", action: TunnelCommand, } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
+export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevice", host: string, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "openSharingSettings" } | { "type": "installCli" } | { "type": "tunnel", action: TunnelCommand, } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
 
 export type CommandError = { "type": "unknownDevice" } | { "type": "invalid", field: InvalidInput, } | { "type": "conflict", current: Device, } | { "type": "alreadyAdded" } | { "type": "noAddress" } | { "type": "saveFailed" } | { "type": "shortcutTaken" } | { "type": "notAllowed" } | { "type": "failed", message: string, };
 
@@ -120,7 +140,11 @@ export type ShareView = { service: Service, on: boolean,
  */
 available: boolean, };
 
-export type PortView = { port: number, program: string, allowed: boolean, running: boolean, };
+export type PortView = { port: number, program: string, allowed: boolean, running: boolean, 
+/**
+ * 认出是网页开发服务，由总开关决定开不开放。
+ */
+web: boolean, };
 
 export type TunnelView = { auto: boolean, state: TunnelState, problem: TunnelProblem | null, 
 /**
@@ -134,7 +158,11 @@ offers: Array<OfferView>,
 /**
  * 向对方开放的系统服务。
  */
-shared: Array<ShareView>, ports: Array<PortView>, 
+shared: Array<ShareView>, 
+/**
+ * 是否自动开放网页开发服务。
+ */
+web: boolean, ports: Array<PortView>, 
 /**
  * 是否收下对方拖过来的文件。
  */
@@ -148,13 +176,27 @@ export type SendingView = { name: string, percent: number,
 /**
  * 停下来了，等用户决定要不要再试。
  */
-failed: boolean, };
+failed: boolean, 
+/**
+ * 后面还排着几批。
+ */
+queued: number, };
 
-export type PairStep = "signingIn" | "terminal" | "checking" | "askInstall" | "installing" | "exchanging" | "verifying";
+export type PairStep = "signingIn" | "terminal" | "checking" | "waitingLogin" | "askInstall" | "installing" | "exchanging" | "verifying";
 
 export type PairError = "unreachable" | "loginOff" | "hostKey" | "signIn" | "timedOut" | "noDesktop" | "unsupported" | "notPackaged" | "install" | "incompatible" | "notVerified" | "failed";
 
 export type PairingView = { step: PairStep, error: PairError | null, };
+
+export type AutoConnection = { 
+/**
+ * 配对时得知的登录用户名。没有配对时为空，由系统决定。
+ */
+user: string | null, port: number, 
+/**
+ * 名称唯一对应的 Tailscale 节点。
+ */
+tailnet: string | null, };
 
 export type DeviceView = { config: Device, 
 /**
@@ -190,6 +232,14 @@ changedFingerprint: string | null,
  */
 autoOpenNeedsTrust: boolean, 
 /**
+ * 没有填写时自动采用的连接信息。
+ */
+auto: AutoConnection, 
+/**
+ * 改用有线时会先关掉现在的窗口。还连着别的 Mac 时不关。
+ */
+replaces: boolean, 
+/**
  * 没有配对时为空。
  */
 tunnel: TunnelView | null, pairing: PairingView | null, 
@@ -220,7 +270,11 @@ export type LoginState = "off" | "on" | "needsApproval" | "unavailable";
 
 export type Facts = { version: string, lang: Lang, update: UpdateState, login: LoginState, shortcutTaken: boolean, cliPath: string | null, windowFailed: boolean, };
 
-export type TailnetNode = { id: string, name: string, address: string, online: boolean, };
+export type TailnetNode = { id: string, name: string, address: string, online: boolean, 
+/**
+ * 与这台 Mac 属于同一个 Tailscale 用户。
+ */
+mine: boolean, };
 
 export type TailnetState = { "kind": "notInstalled" } | { "kind": "signedOut" } | { "kind": "stopped" } | { "kind": "running", "nodes": Array<TailnetNode> };
 
@@ -234,4 +288,4 @@ export type Snapshot = { version: number, now: number, access: Access, searching
 
 export type Push = { window: number, seq: number, body: PushBody, };
 
-export type PushBody = { "type": "snapshot", snapshot: Snapshot, } | { "type": "navigate", page: Page, device: string | null, } | { "type": "askClose", quit: boolean, };
+export type PushBody = { "type": "snapshot", snapshot: Snapshot, } | { "type": "navigate", page: Page, device: string | null, };

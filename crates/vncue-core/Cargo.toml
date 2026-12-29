@@ -9,6 +9,8 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.23"
+sha2 = "0.11"
 
 [dev-dependencies]
 ts-rs = "11"

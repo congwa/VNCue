@@ -159,16 +159,33 @@ pub fn targets(s: &Snapshot, pair: impl Fn(&str) -> Option<String>) -> Vec<Targe
 /// 卡片上要说的话。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Say<'a> {
+    /// 还没有配对。松手后先收着，配对完接着传。
     Unpaired,
     NotReady(&'a Target),
     Here(&'a Target),
     Over,
     Caught,
-    Asking { to: &'a str },
-    Sending { to: &'a str, percent: u8, left: Option<u64> },
-    Paused { percent: u8 },
-    Done { to: &'a str },
-    Failed { to: &'a str, trouble: &'a Trouble },
+    /// 上一批还在传，松手后排在后面。
+    Queue,
+    Asking {
+        to: &'a str,
+    },
+    Sending {
+        to: &'a str,
+        percent: u8,
+        left: Option<u64>,
+        queued: usize,
+    },
+    Paused {
+        percent: u8,
+    },
+    Done {
+        to: &'a str,
+    },
+    Failed {
+        to: &'a str,
+        trouble: &'a Trouble,
+    },
     Canceled,
 }
 
@@ -176,14 +193,9 @@ impl Lang {
     /// 标题和说明。`what` 是正在传的东西。
     pub fn card(self, say: &Say, what: &str) -> (String, String) {
         let zh = self == Lang::Zh;
-        let pick = |zh_text: (&str, &str), en_text: (&str, &str)| {
-            let (a, b) = if zh { zh_text } else { en_text };
-            (a.to_owned(), b.to_owned())
-        };
         match say {
-            Say::Unpaired => {
-                pick(("先配对一台 Mac", "在设备页点“配对”，就能拖文件过去"), ("Pair a Mac First", "Click Pair on a Mac’s page in VNCue"))
-            }
+            Say::Unpaired if zh => ("先配对，再传过去".into(), format!("配对完接着传“{what}”")),
+            Say::Unpaired => ("Pair First, Then Send".into(), format!("“{what}” will be sent after pairing")),
             Say::NotReady(Target { name, ready: Ready::Off, .. }) if zh => {
                 (format!("{name} 不接收文件"), "在那台 Mac 上打开接收，或更新 VNCue".into())
             }
@@ -202,13 +214,17 @@ impl Lang {
             }
             Say::Over => (if zh { "松手就传" } else { "Release to Send" }.into(), what.into()),
             Say::Caught => (if zh { "接住了" } else { "Got It" }.into(), what.into()),
+            Say::Queue => (if zh { "松手就排上" } else { "Release to Queue" }.into(), what.into()),
             Say::Asking { to } if zh => (format!("请在 {to} 上点“允许”"), "VNCue 要把文件放进那里的“下载”".into()),
             Say::Asking { to } => (format!("Click Allow on {to}"), "VNCue needs its Downloads folder".into()),
-            Say::Sending { to, percent, left } if zh => {
-                (format!("正在传到 {to}"), left.map_or(format!("{percent}%"), |s| format!("{percent}%，还要 {}", self.span(s))))
-            }
-            Say::Sending { to, percent, left } => {
-                (format!("Sending to {to}"), left.map_or(format!("{percent}%"), |s| format!("{percent}%, {} left", self.span(s))))
+            Say::Sending { to, percent, left, queued } => {
+                let title = if zh { format!("正在传到 {to}") } else { format!("Sending to {to}") };
+                let note = match left.filter(|_| *queued == 0) {
+                    Some(s) if zh => format!("{percent}%，还要 {}", self.span(s)),
+                    Some(s) => format!("{percent}%, {} left", self.span(s)),
+                    None => self.progress(*percent, *queued),
+                };
+                (title, note)
             }
             Say::Paused { percent } if zh => ("断开了，连上后接着传".into(), format!("已传 {percent}%")),
             Say::Paused { percent } => ("Disconnected, Will Resume".into(), format!("{percent}% sent")),
