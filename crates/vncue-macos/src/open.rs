@@ -7,7 +7,9 @@ use objc2_app_kit::{
     NSApplicationActivationOptions, NSModalResponse, NSModalResponseOK, NSPasteboard, NSPasteboardTypeString, NSRunningApplication,
     NSSavePanel, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
-use objc2_foundation::{NSArray, NSError, NSLocale, NSProcessInfo, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSError, NSLocale, NSNumber, NSProcessInfo, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey,
+};
 use std::cell::Cell;
 use std::sync::Mutex;
 use vncue_core::model::Service;
@@ -69,6 +71,21 @@ pub fn copy(text: &str) -> bool {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
     board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
+}
+
+/// 在访达中显示并选中。
+pub fn reveal(paths: &[std::path::PathBuf]) {
+    let urls: Vec<_> = paths.iter().map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()))).collect();
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
+}
+
+/// 所在磁盘还能放下多少，包括系统会自动腾出的空间。读不到时为空。
+pub fn free_space(at: &std::path::Path) -> Option<u64> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&at.to_string_lossy()));
+    let mut value = None;
+    unsafe { url.getResourceValue_forKey_error(&mut value, NSURLVolumeAvailableCapacityForImportantUsageKey) }.ok()?;
+    // 有些磁盘不支持这一项，给出零。
+    Some(value?.downcast::<NSNumber>().ok()?.unsignedLongLongValue()).filter(|n| *n > 0)
 }
 
 /// 系统设置中的固定页面。

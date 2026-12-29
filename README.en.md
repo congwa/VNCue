@@ -19,6 +19,7 @@
 - Opens Screen Sharing, an SSH terminal and shared folders from one menu.
 - Saves several Macs.
 - With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself.
+- Once paired, drag files onto the menu bar icon to send them to the other Mac's Downloads. A broken transfer picks up where it stopped.
 - Shows the reason and what to do when a connection fails.
 
 Measured average network latency: 46 ms over Wi-Fi, 0.5 ms over a direct cable. Same two Macs, 8 pings per route. Results depend on your network.

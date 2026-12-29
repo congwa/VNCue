@@ -2,6 +2,7 @@
 //! 全部放在临时目录，不碰用户的 `~/.ssh`。
 
 use super::*;
+use crate::courier::{Courier, Stage, Status};
 use crate::pairing::{Mine, Pairing, Pairings, Terminal};
 use std::path::PathBuf;
 use std::process::{Child, Command as Run, Stdio};
@@ -11,6 +12,7 @@ use vncue_core::command::{Command, Source, TunnelCommand};
 use vncue_core::engine::{Effect, Engine, Event};
 use vncue_core::ipc::{Action, PROTOCOL, Reply, Request, Response};
 use vncue_core::model::{Iface, Link, Millis, Outcome, Record, RecordKey, Service};
+use vncue_core::parcel::{Ready, Trouble};
 use vncue_core::prefs::{Device, Prefs};
 use vncue_core::tunnel::{TunnelProblem, TunnelState};
 use vncue_core::view::{DeviceView, LocalPort, LocalServices, PairError, PairStep};
@@ -65,6 +67,9 @@ struct Mac {
     dir: PathBuf,
     ask: mpsc::UnboundedSender<Ask>,
     tunnels: Tunnels,
+    courier: Courier,
+    /// 最近一次保存的偏好。
+    saved: Arc<Mutex<Prefs>>,
     task: AbortHandle,
     servers: Vec<AbortHandle>,
     sshd: Option<Child>,
@@ -109,7 +114,7 @@ impl Mac {
         let me = Me { machine: machine.clone(), version: "test".into() };
         let tunnels = {
             let send = send.clone();
-            Tunnels::new(me, keys.clone(), grants.clone(), move |e| send(e))
+            Tunnels::new(me, keys.clone(), grants.clone(), Inbox::new(dir.join("Downloads")), move |e| send(e))
         };
         let options = ["-F", "/dev/null", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o"].map(str::to_owned);
         let files = [
@@ -182,7 +187,21 @@ impl Mac {
             })
             .abort_handle(),
         );
-        let mut engine = Engine::new(prefs, &format!("{name}.local"), Box::new(|_| true));
+        let courier = {
+            let ask = ask.clone();
+            Courier::new(tunnels.clone(), move |now| drop(ask.send(Ask::Event(Event::Tunnel { event: TunnelEvent::Sending { now } }))))
+        };
+        let post = courier.clone();
+        let saved: Arc<Mutex<Prefs>> = Arc::default();
+        let keep = saved.clone();
+        let mut engine = Engine::new(
+            prefs,
+            &format!("{name}.local"),
+            Box::new(move |p| {
+                *keep.lock().unwrap() = p.clone();
+                true
+            }),
+        );
         engine.start(1_000);
         let began = Instant::now();
         let (t, work, d) = (tunnels.clone(), pairing.clone(), dir.clone());
@@ -230,6 +249,7 @@ impl Mac {
                         _ => {}
                     }
                 }
+                post.aim(vncue_core::text::Lang::Zh, engine.targets(&engine.snapshot(now)));
                 let wait = engine.next_wake().map_or(3_600_000, |at| at.saturating_sub(now).max(1));
                 let got = timeout(Duration::from_millis(wait), inbox.recv()).await;
                 let now = skipped + began.elapsed().as_millis() as Millis;
@@ -251,7 +271,8 @@ impl Mac {
             }
         })
         .abort_handle();
-        let mac = Self { dir, ask, tunnels, task, servers, port: sshd.as_ref().map_or(0, |s| s.1), sshd: sshd.map(|s| s.0) };
+        let mac =
+            Self { dir, ask, tunnels, courier, saved, task, servers, port: sshd.as_ref().map_or(0, |s| s.1), sshd: sshd.map(|s| s.0) };
         if let Some((port, _)) = peer {
             mac.event(Event::Ifaces { ifaces: vec![lan()] });
             mac.event(Event::Found { record: record(port) });
@@ -633,7 +654,7 @@ async fn wired(peer: &str) -> (Tunnels, Tunnels, mpsc::UnboundedReceiver<TunnelE
         let (tx, rx) = mpsc::unbounded_channel();
         let grants = AuthorizedKeys::new(dir.join("keys"), "vncue".into());
         let me = Me { machine: id.to_string().repeat(32), version: "test".into() };
-        (Tunnels::new(me, TunnelKeys::new(&dir), grants, move |e| drop(tx.send(e))), rx)
+        (Tunnels::new(me, TunnelKeys::new(&dir), grants, Inbox::new(dir.join(format!("Downloads-{id}"))), move |e| drop(tx.send(e))), rx)
     };
     let ((a, mut a_rx), (b, mut b_rx)) = (make('a'), make('b'));
     for (t, io, peer, dialed) in [(&a, left, peer.to_owned(), true), (&b, right, "a".repeat(32), false)] {
@@ -743,6 +764,191 @@ async fn entries_reuse_their_port_unless_taken() {
     let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
     let taken = other.local_addr().unwrap().port();
     assert_ne!(bind(Some(taken)).unwrap().1, taken);
+}
+
+impl Mac {
+    fn file(&self, name: &str, size: usize) -> PathBuf {
+        let at = self.dir.join("mine").join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let block: Vec<u8> = (0..1_000_003u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let bytes: Vec<u8> = block.iter().copied().cycle().take(size).collect();
+        std::fs::write(&at, bytes).unwrap();
+        at
+    }
+
+    /// 像拖到卡片上一样开始传。
+    async fn drop_files(&self, roots: Vec<PathBuf>) {
+        for _ in 0..500 {
+            if let Some(to) = self.courier.targets().1.into_iter().find(|t| t.ready == Ready::Yes) {
+                assert!(self.courier.start(&to, roots, "x".into()));
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("对方一直不能接收");
+    }
+
+    async fn sent(&self, what: &str, check: impl Fn(&Status) -> bool) -> Status {
+        for _ in 0..15_000 {
+            if let Some(s) = self.courier.status().filter(&check) {
+                return s;
+            }
+            sleep(Duration::from_millis(2)).await;
+        }
+        panic!("没有等到：{what}，{:?}", self.courier.status());
+    }
+
+    fn landed(&self) -> Vec<String> {
+        let mut all: Vec<_> = std::fs::read_dir(self.dir.join("Downloads"))
+            .map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect())
+            .unwrap_or_default();
+        all.sort();
+        all
+    }
+}
+
+/// 弄断自己启动的、连到 `port` 的 ssh，就像拔了网线。
+fn cut(port: u16) {
+    let out = Run::new("/bin/ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
+    let (me, port) = (std::process::id().to_string(), port.to_string());
+    let mut found = 0;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.get(1) == Some(&me.as_str()) && words.get(2) == Some(&"/usr/bin/ssh") && words.iter().any(|w| w.contains(&port)) {
+            assert!(quiet("/bin/kill").args(["-9", words[0]]).status().unwrap().success());
+            found += 1;
+        }
+    }
+    assert!(found > 0, "没有找到连接");
+}
+
+/// 拖文件：两个方向同时传，内容一致，不管是哪一边连的。
+#[tokio::test(flavor = "multi_thread")]
+async fn dropped_files_go_both_ways() {
+    let (a, b) = two("", true).await;
+    a.run(pair());
+    a.up().await;
+    let size = 24 << 20;
+    a.file("项目/资料/大.bin", size);
+    a.file("项目/说明.txt", 11);
+    let back = b.file("回信.pdf", size + 7);
+    tokio::join!(a.drop_files(vec![a.dir.join("mine/项目")]), b.drop_files(vec![back.clone()]));
+    let done = |s: &Status| s.stage == Stage::Done && s.percent() == 100;
+    tokio::join!(a.sent("传给 b", done), b.sent("传给 a", done));
+    assert!(
+        std::fs::read(b.dir.join("Downloads/项目/资料/大.bin")).unwrap() == std::fs::read(a.dir.join("mine/项目/资料/大.bin")).unwrap()
+    );
+    assert!(std::fs::read(a.dir.join("Downloads/回信.pdf")).unwrap() == std::fs::read(back).unwrap());
+    assert_eq!((a.landed(), b.landed()), (vec!["回信.pdf".into()], vec!["项目".into()]));
+    // 通知里的“在访达中显示”要能找到它。
+    b.until("收到", |_| b.tunnels.received() == [b.dir.join("Downloads/项目")]).await;
+    // 传完以后可以马上再传，重名的不覆盖。
+    a.drop_files(vec![a.dir.join("mine/项目/说明.txt"), a.dir.join("mine/项目")]).await;
+    a.sent("再传一次", done).await;
+    assert_eq!(b.landed(), ["说明.txt", "项目", "项目 2"]);
+}
+
+/// 传到一半断线，隧道自己恢复后从断点接着传。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_file_survives_a_broken_connection() {
+    let (a, b) = two("", true).await;
+    a.run(pair());
+    a.up().await;
+    let file = a.file("电影.mov", 192 << 20);
+    a.drop_files(vec![file.clone()]).await;
+    a.sent("传了一些", |s| s.sent > 24 << 20).await;
+    cut(b.port);
+    let (mut low, mut parts) = (u64::MAX, 0);
+    let end = Instant::now() + Duration::from_secs(40);
+    loop {
+        let s = a.courier.status().unwrap();
+        match s.stage {
+            Stage::Done => break,
+            Stage::Failed(_) | Stage::Canceled => panic!("{s:?}"),
+            _ => (low, parts) = (low.min(s.sent), parts + 1),
+        }
+        assert!(Instant::now() < end, "{s:?}");
+        sleep(Duration::from_millis(1)).await;
+    }
+    assert!(low > 16 << 20 && parts > 1, "从头传了：{low}");
+    assert_eq!(b.landed(), ["电影.mov"]);
+    assert!(std::fs::read(b.dir.join("Downloads/电影.mov")).unwrap() == std::fs::read(file).unwrap());
+}
+
+/// 对方中途关掉接收，或这边取消，都不留下半个文件。
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_midway_leaves_nothing() {
+    let (a, b) = two("", true).await;
+    a.run(pair());
+    a.up().await;
+    let file = a.file("大.bin", 192 << 20);
+    a.drop_files(vec![file.clone()]).await;
+    a.sent("传了一些", |s| s.sent > 8 << 20).await;
+    // 菜单里能看到。
+    a.until("进度", |_| a.courier.status().unwrap().busy()).await;
+    a.courier.cancel();
+    a.sent("已取消", |s| s.stage == Stage::Canceled).await;
+    let empty = || async {
+        for _ in 0..200 {
+            if b.landed().is_empty() {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("留下了 {:?}", b.landed());
+    };
+    empty().await;
+
+    a.drop_files(vec![file]).await;
+    a.sent("传了一些", |s| s.sent > 8 << 20).await;
+    let receive = |on| TunnelCommand::Receive { device: "d1".into(), on };
+    b.run(receive(false));
+    a.sent("对方不再接收", |s| s.stage == Stage::Failed(Trouble::Off)).await;
+    empty().await;
+    // 重新打开后可以重试。
+    b.run(receive(true));
+    a.until("又能接收", |d| d.tunnel.as_ref().is_some_and(|t| t.accepts)).await;
+    a.courier.retry();
+    a.sent("重试成功", |s| s.stage == Stage::Done).await;
+    assert_eq!(b.landed(), ["大.bin"]);
+}
+
+/// 没有第二台 Mac 时，扮演另一台，供真正的应用配合着手工试。做法见 CONTRIBUTING.md。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "手工操作用，一直运行到被停止"]
+async fn stand_in_for_the_other_mac() {
+    let (a, mut b) = two("", true).await;
+    a.run(pair());
+    a.up().await;
+    b.up().await;
+    // 真正的应用接替 b：沿用它的偏好、密钥和 sshd。
+    let mut prefs = b.saved.lock().unwrap().clone();
+    prefs.devices[0].name = "替身 Mac".into();
+    b.task.abort();
+    b.tunnels.stop().await;
+    b.servers.drain(..).for_each(|s| s.abort());
+    std::fs::write(b.dir.join("preferences.json"), prefs.to_text()).unwrap();
+    println!("VNCUE_HOME={}", b.dir.display());
+    println!("对方的“下载”：{}", a.dir.join("Downloads").display());
+    sleep(Duration::from_secs(1)).await;
+    while !a.courier.targets().1.iter().any(|t| t.ready == Ready::Yes) {
+        sleep(Duration::from_millis(100)).await;
+    }
+    a.drop_files(vec![a.file("来自替身.txt", 1 << 20)]).await;
+    a.sent("应用收下了", |s| s.stage == Stage::Done).await;
+    println!("应用已连上，并收下了一个文件：{:?}", b.landed());
+    let mut seen = vec![];
+    loop {
+        let now = a.landed();
+        if now != seen {
+            println!("对方的“下载”里有：{now:?}");
+            seen = now;
+        }
+        // 按 Control-C 结束，sshd 和临时目录一并清理。
+        if timeout(Duration::from_millis(200), tokio::signal::ctrl_c()).await.is_ok() {
+            return;
+        }
+    }
 }
 
 /// 数据量大，平时不跑：`cargo test -p vncue-app --release -- --ignored gigabyte`。

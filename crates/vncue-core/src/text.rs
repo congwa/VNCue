@@ -68,6 +68,11 @@ texts! {
     PickOne: "选一台", "Choose";
     Open: "打开", "Open";
     View: "查看", "View";
+    ShowInFinder: "在访达中显示", "Show in Finder";
+    ShowProgress: "显示进度", "Show Progress";
+    Cancel: "取消", "Cancel";
+    NotAccepting: "不接收", "Not Accepting";
+    CancelSending: "取消传输", "Cancel Transfer";
     CliNoDevice: "还没有收藏设备。打开 VNCue 查找 Mac。", "No saved Macs yet. Open VNCue to find one.";
     CliPick: "有多台，选一台：", "Several Macs match. Choose one:";
     CliNoApp: "VNCue 没有响应。", "VNCue is not responding.";
@@ -306,6 +311,15 @@ impl Lang {
         match self {
             Lang::Zh => format!("端口 {port} 换成了别的程序，已停止向对方开放"),
             Lang::En => format!("Another program is using port {port}, so it’s no longer shared"),
+        }
+    }
+
+    pub fn sending_to(self, name: &str, failed: bool) -> String {
+        match (self, failed) {
+            (Lang::Zh, false) => format!("正在传到 {name}"),
+            (Lang::En, false) => format!("Sending to {name}"),
+            (Lang::Zh, true) => format!("没能传到 {name}"),
+            (Lang::En, true) => format!("Couldn’t Send to {name}"),
         }
     }
 

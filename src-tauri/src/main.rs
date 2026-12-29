@@ -3,8 +3,11 @@
 mod app_menu;
 mod cli_install;
 mod commands;
+mod courier;
+mod dropzone;
 mod glyph;
 mod pairing;
+mod parcel;
 mod runtime;
 #[cfg(feature = "selftest")]
 mod selftest;

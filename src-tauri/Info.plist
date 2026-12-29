@@ -6,6 +6,16 @@
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
   <string>用来发现附近的 Mac。 VNCue uses the local network to find Macs near you.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>用来存放配对的 Mac 传来的文件，以及读取你拖到图标上的文件。 VNCue saves files sent from your paired Mac here, and reads files you drag onto its icon.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>用来读取你拖到图标上的文件。 VNCue reads files you drag onto its icon.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>用来读取你拖到图标上的文件。 VNCue reads files you drag onto its icon.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>用来读取你拖到图标上的文件。 VNCue reads files you drag onto its icon.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>用来读取你拖到图标上的文件。 VNCue reads files you drag onto its icon.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_rfb._tcp</string>

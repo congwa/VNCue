@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path as FsPath;
+use std::path::{Path as FsPath, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll};
@@ -14,7 +14,7 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, copy_bidirectional_with_sizes,
 };
 use tokio::net::{TcpListener, TcpStream, UnixStream};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
@@ -22,10 +22,13 @@ use vncue_core::engine::{TunnelEffect, TunnelEvent, compatible};
 use vncue_core::model::Path;
 use vncue_core::prefs::Tunnel;
 use vncue_core::tunnel::{ConnId, DownReason};
-use vncue_core::tunnel_wire::{CONTROL, Control, MAX_LINE, Open, Served, TUNNEL_PROTOCOL};
+use vncue_core::tunnel_wire::{CONTROL, Control, DROP, MAX_LINE, Open, Served, TUNNEL_PROTOCOL};
 use vncue_keys::authorized_keys::AuthorizedKeys;
 use vncue_keys::tunnel_keys::TunnelKeys;
+use vncue_macos::power::Awake;
 use vncue_macos::tunnel_ssh::{self, Target};
+
+use crate::parcel::Inbox;
 
 /// 每个配对同时最多这么多次访问，两个方向合计。
 const MAX_STREAMS: usize = 256;
@@ -41,7 +44,7 @@ const COPY: usize = 64 * 1024;
 /// 对方发起的连接从这里开始编号，不与自己的重复。
 const INCOMING: ConnId = 1 << 40;
 
-type Stream = BufReader<Compat<yamux::Stream>>;
+pub type Stream = BufReader<Compat<yamux::Stream>>;
 type Opener = mpsc::Sender<oneshot::Sender<yamux::Stream>>;
 
 enum Order {
@@ -106,6 +109,9 @@ struct Inner {
     me: Me,
     keys: TunnelKeys,
     grants: AuthorizedKeys,
+    inbox: Inbox,
+    /// 最近一次收到的文件在哪里。
+    received: Mutex<Vec<PathBuf>>,
     send: Box<dyn Fn(TunnelEvent) + Send + Sync>,
     called: watch::Sender<Option<Called>>,
     state: Mutex<State>,
@@ -138,9 +144,18 @@ impl Drop for Owned {
 }
 
 impl Tunnels {
-    pub fn new(me: Me, keys: TunnelKeys, grants: AuthorizedKeys, send: impl Fn(TunnelEvent) + Send + Sync + 'static) -> Self {
+    pub fn new(me: Me, keys: TunnelKeys, grants: AuthorizedKeys, inbox: Inbox, send: impl Fn(TunnelEvent) + Send + Sync + 'static) -> Self {
         let state = Mutex::new(State { conns: HashMap::new(), pairs: HashMap::new(), next: INCOMING });
-        Self(Arc::new(Inner { me, keys, grants, send: Box::new(send), called: watch::Sender::default(), state }))
+        Self(Arc::new(Inner {
+            me,
+            keys,
+            grants,
+            inbox,
+            received: Mutex::default(),
+            send: Box::new(send),
+            called: watch::Sender::default(),
+            state,
+        }))
     }
 
     /// 告诉所有对方自己现在叫什么。
@@ -187,6 +202,7 @@ impl Tunnels {
             state.conns.retain(|_, c| c.opener.is_some());
             state.conns.values().for_each(|c| drop(c.orders.send(Order::Quit)));
         }
+        self.0.inbox.stop(None).await;
         let end = Instant::now() + Duration::from_secs(1);
         while !self.lock().conns.is_empty() && Instant::now() < end {
             sleep(Duration::from_millis(20)).await;
@@ -220,6 +236,21 @@ impl Tunnels {
             this.ended(conn, reason);
         });
         self.adopt(conn, task.abort_handle());
+    }
+
+    /// 给对方开一条传文件的流。没有可用的连接时为空。
+    pub async fn parcel(&self, pair: &str) -> Option<(Stream, Lease)> {
+        let (opener, slot) = self.lock().ready(pair)?;
+        let mut stream = timeout(HELLO_LIMIT, open(&opener)).await.ok()??;
+        write_line(&mut stream, &Open { open: DROP.into() }).await.ok()?;
+        Some((stream, Lease { _slot: slot, _opener: opener }))
+    }
+
+    /// 最近一次收到的文件在哪里，已经移走的不算。都不在时给出收文件的文件夹。
+    pub fn received(&self) -> Vec<PathBuf> {
+        let mut all = self.0.received.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        all.retain(|p| p.symlink_metadata().is_ok());
+        if all.is_empty() { vec![self.0.inbox.dir().to_owned()] } else { all }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -483,6 +514,21 @@ impl Tunnels {
     }
 }
 
+/// 访问期间一直拿着，旧连接据此知道还有访问没完。
+pub struct Lease {
+    _slot: OwnedSemaphorePermit,
+    _opener: Opener,
+}
+
+impl State {
+    /// 正在使用的连接，以及一个空位。
+    fn ready(&self, pair: &str) -> Option<(Opener, OwnedSemaphorePermit)> {
+        let p = self.pairs.get(pair)?;
+        let opener = self.conns.get(&p.used?)?.opener.clone()?;
+        Some((opener, p.slots.clone().try_acquire_owned().ok()?))
+    }
+}
+
 struct Session {
     conn: ConnId,
     pair: String,
@@ -562,7 +608,7 @@ async fn drive<T: futures_util::AsyncRead + futures_util::AsyncWrite + Unpin>(
     }
 }
 
-async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<String> {
+pub async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<String> {
     let mut line = vec![];
     let n = (&mut *reader).take(MAX_LINE as u64).read_until(b'\n', &mut line).await?;
     if n == 0 || line.pop() != Some(b'\n') {
@@ -571,7 +617,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<String
     String::from_utf8(line).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, message: &impl serde::Serialize) -> io::Result<()> {
+pub async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, message: &impl serde::Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(message)?;
     line.push(b'\n');
     writer.write_all(&line).await?;
@@ -602,13 +648,7 @@ async fn accept(inner: Weak<Inner>, pair: String, id: String, listener: TcpListe
             continue;
         };
         let Some(inner) = inner.upgrade() else { return };
-        let ready = {
-            let state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.pairs.get(&pair).and_then(|p| {
-                let opener = state.conns.get(&p.used?)?.opener.clone()?;
-                Some((opener, p.slots.clone().try_acquire_owned().ok()?))
-            })
-        };
+        let ready = inner.state.lock().unwrap_or_else(|e| e.into_inner()).ready(&pair);
         // 没有可用的连接或已经满了，直接断开，不让对方一直等。
         let Some((opener, slot)) = ready else { continue };
         let id = id.clone();
@@ -637,8 +677,22 @@ async fn serve(inner: Weak<Inner>, pair: &str, mut stream: Stream) {
     };
     let find = |all: &[Served]| all.iter().find(|s| s.offer.id == id).map(|s| s.port);
     let Some(port) = find(&served.borrow_and_update()) else { return };
-    let Some(tcp) = connect(port).await else { return };
     let withdrawn = async { while served.changed().await.is_ok() && find(&served.borrow_and_update()) == Some(port) {} };
+    if id == DROP {
+        let Some(inbox) = inner.upgrade().map(|i| i.inbox.clone()) else { return };
+        let _awake = Awake::new();
+        let got = tokio::select! {
+            got = inbox.receive(pair, stream) => got,
+            () = withdrawn => return inbox.stop(Some(pair)).await,
+        };
+        if let (Some(got), Some(inner)) = (got, inner.upgrade()) {
+            let (name, count) = (got.names.first().cloned().unwrap_or_default(), got.names.len());
+            *inner.received.lock().unwrap_or_else(|e| e.into_inner()) = got.paths;
+            (inner.send)(TunnelEvent::Received { pair: pair.to_owned(), name, count });
+        }
+        return;
+    }
+    let Some(tcp) = connect(port).await else { return };
     tokio::select! {
         () = carry(tcp, stream) => {}
         // 不再开放，已经连上的也断开。
@@ -661,10 +715,18 @@ async fn carry(mut tcp: TcpStream, mut stream: Stream) {
     let _ = copy_bidirectional_with_sizes(&mut tcp, &mut stream, COPY, COPY).await;
 }
 
-/// 授权文件的位置。开发时换了数据目录，就不动用户自己的。
-pub fn authorized_keys(data: &FsPath) -> std::path::PathBuf {
+/// 用户的个人文件夹。开发时换了数据目录，就不动用户自己的。
+fn home(data: &FsPath) -> PathBuf {
     let home = if cfg!(debug_assertions) && std::env::var_os("VNCUE_HOME").is_some() { None } else { std::env::var_os("HOME") };
-    home.map_or_else(|| data.to_owned(), Into::into).join(".ssh/authorized_keys")
+    home.map_or_else(|| data.to_owned(), Into::into)
+}
+
+pub fn authorized_keys(data: &FsPath) -> PathBuf {
+    home(data).join(".ssh/authorized_keys")
+}
+
+pub fn downloads(data: &FsPath) -> PathBuf {
+    home(data).join("Downloads")
 }
 
 #[cfg(test)]

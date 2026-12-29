@@ -18,14 +18,16 @@ Your preferences are in `~/Library/Application Support/io.github.congwa.vncue`: 
 
 After pairing, VNCue also stores the other Mac's identifier, user name and host key, the services you share, and a key made only for that pairing. The other Mac's public key is added to `~/.ssh/authorized_keys` with a `vncue:` mark. It can only run VNCue and cannot open a terminal.
 
-Removing or unpairing a Mac deletes everything saved for it.
+Files dragged from the other Mac are saved to Downloads. Until they are complete they stay in a hidden folder there whose name starts with `.VNCue-`. It is deleted when the transfer is canceled or given up, or the first time files are received after VNCue restarts.
+
+Removing or unpairing a Mac deletes everything saved for it except files you already received.
 
 ## What VNCue does not do
 
 - It does not read your passwords, private keys or tokens. It saves only the keys it makes for pairing. System apps handle login, and the system `ssh` handles the sign-in when you pair.
 - It does not see your screen. It needs no Screen Recording, Accessibility or administrator access.
 - It does not change routes, DNS or fixed IP addresses, and does not edit `known_hosts`. When you first sign in to a Mac while pairing, the system `ssh` asks about its fingerprint and records it as usual.
-- It does not look at or log what passes through the tunnel.
+- It does not look at or log what passes through the tunnel. It reads only the files you drag onto its icon and sends them through the tunnel straight to the Mac you chose, with no server in between.
 
 ## Exported diagnostics
 

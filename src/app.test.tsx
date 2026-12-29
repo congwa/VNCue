@@ -146,6 +146,15 @@ describe("隧道", () => {
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
   });
 
+  it("可以关掉接收对方拖来的文件", async () => {
+    const { user, fake } = await open("tunnel");
+    await user.click(button("管理"));
+    const receive = screen.getByRole("switch", { name: "接收对方拖来的文件" });
+    expect(receive.getAttribute("aria-checked")).toBe("true");
+    await user.click(receive);
+    expect(last(fake)).toEqual({ type: "tunnel", action: { kind: "receive", device: "mac-mini", on: false } });
+  });
+
   it("解除配对要先确认", async () => {
     const { user, fake } = await open("tunnel");
     await user.click(button("管理"));

@@ -189,7 +189,7 @@ export function demoBridge(name: string): Fake {
   }
 
   function tunnel(a: TunnelCommand) {
-    const change = (f: (d: DeviceView) => DeviceView) => update((s) => ({ ...s, devices: s.devices.map((d) => (d.config.id === a.device ? f(d) : d)) }));
+    const change = (f: (d: DeviceView) => DeviceView) => update((s) => ({ ...s, devices: s.devices.map((d) => ("device" in a && d.config.id === a.device ? f(d) : d)) }));
     const inside = (f: (v: TunnelView) => TunnelView) => change((d) => (d.tunnel ? { ...d, tunnel: f(d.tunnel) } : d));
     switch (a.kind) {
       case "pair":
@@ -202,6 +202,8 @@ export function demoBridge(name: string): Fake {
         return change((d) => ({ ...d, tunnel: null }));
       case "auto":
         return inside((v) => ({ ...v, auto: a.on, state: a.on ? "up" : "off" }));
+      case "receive":
+        return inside((v) => ({ ...v, receive: a.on }));
       case "share":
         return inside((v) => ({ ...v, shared: v.shared.map((s) => (s.service === a.service ? { ...s, on: a.on } : s)) }));
       case "allow":
