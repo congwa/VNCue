@@ -341,6 +341,94 @@ impl Engine {
         let _ = self.commit(prefs);
     }
 
+    /// 附近广播里这个主机名或 IP 是哪台，返回主机名和电脑名称。对应不唯一时不算。
+    pub(super) fn listed(&self, host: &str) -> Option<(String, String)> {
+        let addr = host.parse::<IpAddr>().ok();
+        self.only(|r| addr.map_or(r.host == host, |a| r.addrs.contains(&a)))
+    }
+
+    fn only(&self, pick: impl Fn(&Record) -> bool) -> Option<(String, String)> {
+        let usable = |r: &Record| self.usable_iface(r.key.ifindex).is_some() && is_local_name(&r.host) && !self.is_self(&r.host, &r.addrs);
+        let mut all = self.records.values().filter(|r| usable(r) && pick(r));
+        let first = all.next()?;
+        all.all(|r| r.host == first.host).then(|| (first.host.clone(), first.key.instance.clone()))
+    }
+
+    /// 连上没有配对的设备后，记下以后能认出它的依据。配对过的由隧道更新。
+    pub(super) fn remember(&mut self, id: &str, path: &Path, now: Millis) {
+        let spot = self.spot(path);
+        self.learn_host(id, &spot, now);
+        let Some(device) = self.prefs.device(id).filter(|d| d.tunnel.is_none()) else { return };
+        // 只有 IP 的，先确认这个 IP 后面还是它，才能补主机名。
+        let unnamed = !device.hosts.iter().any(|h| is_local_name(h)) && device.hosts.iter().any(|h| is_lan_address(h));
+        let mark = (id.to_owned(), spot);
+        if (device.known_fingerprint().is_none() || unnamed) && !self.trusted.contains(&mark) {
+            let port = self.ssh_port(device, &mark.1);
+            if self.scanning.insert(mark.clone()) {
+                self.effects.push(Effect::ScanFingerprint { device: mark.0, spot: mark.1, port });
+            }
+        }
+    }
+
+    /// 只有 IP 或域名的设备，连上后按附近的广播补上主机名。保存过指纹的，要先在这个位置核对一致。
+    pub(super) fn learn_host(&mut self, id: &str, spot: &Spot, now: Millis) {
+        let Some(device) = self.prefs.device(id) else { return };
+        let doubtful = device.known_fingerprint().is_some() && !self.trusted.contains(&(id.to_owned(), spot.clone()));
+        if doubtful || self.mismatched.contains_key(id) || device.hosts.iter().any(|h| is_local_name(h)) {
+            return;
+        }
+        let Some((host, instance)) = self.only(|r| r.key.ifindex == spot.ifindex && r.addrs.contains(&spot.addr)) else { return };
+        if self.prefs.devices.iter().any(|d| d.knows_host(&host)) {
+            return;
+        }
+        let addrs: HashSet<IpAddr> = self.records.values().filter(|r| r.host == host).flat_map(|r| r.addrs.iter().copied()).collect();
+        self.note(id, now, |d| {
+            // 同一个 IP 以后可能分给别的设备，不再需要。
+            d.hosts.retain(|h| h.parse::<IpAddr>().map_or(true, |ip| !addrs.contains(&ip)));
+            d.hosts.insert(0, host);
+            d.instance = Some(instance);
+        });
+    }
+
+    /// 第一次连上时记下指纹。已经有的绝不替换。
+    pub(super) fn learn_fingerprint(&mut self, id: &str, spot: &Spot, found: &str, now: Millis) {
+        let Some(device) = self.prefs.device(id).filter(|d| d.known_fingerprint().is_none()) else { return };
+        // 读取期间用户可能改选了另一台。
+        let here = |s: Service| self.all_paths(device, s).iter().any(|p| (p.ifindex, p.addr) == (spot.ifindex, spot.addr));
+        if !Service::ALL.into_iter().any(here) {
+            return;
+        }
+        self.note(id, now, |d| d.ssh_fingerprint = Some(found.to_owned()));
+        if self.prefs.device(id).is_some_and(|d| d.ssh_fingerprint.is_some()) {
+            self.trusted.insert((id.to_owned(), spot.clone()));
+        }
+    }
+
+    /// 自动记下的内容，不是用户的编辑，不改 rev。没存上时过一会儿或下次连接再记。
+    fn note(&mut self, id: &str, now: Millis, change: impl FnOnce(&mut Device)) {
+        if now < self.resave_at {
+            return;
+        }
+        let mut prefs = self.prefs.clone();
+        if let Some(d) = prefs.device_mut(id) {
+            change(d);
+        }
+        if self.commit(prefs).is_err() {
+            self.resave_at = now + RESAVE;
+        }
+    }
+
+    /// 屏幕共享还开着时，对方的广播可能晚一点才到。
+    fn learn_live_hosts(&mut self, now: Millis) {
+        let live = self.sessions.iter().filter_map(|((id, _), s)| match s {
+            Session::Live { path, lost_at: None, .. } => Some((id.clone(), self.spot(path))),
+            _ => None,
+        });
+        for (id, spot) in live.collect::<Vec<_>>() {
+            self.learn_host(&id, &spot, now);
+        }
+    }
+
     /// 有了主机名，之前手动填的同一个地址就不再需要。它以后可能分给别的设备。
     fn drop_known_addresses(&mut self, now: Millis) {
         let mut prefs = self.prefs.clone();
@@ -408,6 +496,7 @@ impl Engine {
 
     /// 有可靠依据的设备失联后，逐台核对附近的 Mac。
     pub(super) fn settle_hosts(&mut self, now: Millis) {
+        self.learn_live_hosts(now);
         self.drop_known_addresses(now);
         if self.tunnels.finds_gen != self.generation {
             self.tunnels.finds_gen = self.generation;
