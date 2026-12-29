@@ -628,12 +628,19 @@ impl Engine {
             }
             Command::AddManual { host, name } => {
                 let host = handoff::check_host(&host)?;
-                let name = if name.trim().is_empty() { host.clone() } else { handoff::check_name(&name)? };
-                if self.prefs.devices.iter().any(|d| d.knows_host(&host)) {
+                // 附近找到的正是这台时，记下主机名，不记以后会变的 IP。
+                let nearby = self.listed(&host);
+                let known = |h: &str| self.prefs.devices.iter().any(|d| d.knows_host(h));
+                if known(&host) || nearby.as_ref().is_some_and(|(h, _)| known(h)) {
                     return Err(CommandError::AlreadyAdded);
                 }
+                let (host, instance) = nearby.map_or((host, None), |(h, i)| (h, Some(i)));
+                let name = match name.trim() {
+                    "" => instance.as_deref().and_then(|i| handoff::check_name(i).ok()).unwrap_or_else(|| host.clone()),
+                    _ => handoff::check_name(&name)?,
+                };
                 let mut prefs = self.prefs.clone();
-                let device = Device { name: name.clone(), icon: DeviceIcon::guess(&name), hosts: vec![host], ..Default::default() };
+                let device = Device { icon: DeviceIcon::guess(&name), name, hosts: vec![host], instance, ..Default::default() };
                 let id = push_device(&mut prefs, device);
                 self.commit_new(prefs)?;
                 self.browse(now);
@@ -1362,6 +1369,7 @@ impl Engine {
             self.effects.push(Effect::Copy(handoff::ssh_command(path, device.login_user(), name)));
             self.finish(request.id, Ok(path.link));
             self.sessions.remove(&key);
+            self.remember(&key.0, path, now);
             return;
         }
         let Some(url) = handoff::url(path, device.login_user(), device.share.as_deref()) else {
@@ -1393,6 +1401,7 @@ impl Engine {
         let Some((key, request, path)) = found else { return };
         if ok {
             self.finish(request.id, Ok(path.link));
+            self.remember(&key.0, &path, now);
             if key.1 == Service::Screen {
                 self.handed_at = Some(now);
                 self.sessions.insert(key, Session::Live { path, observed: false, since: now, lost_at: None, noted: false, failure: None });
@@ -1630,6 +1639,7 @@ impl Engine {
             return;
         }
         let Some(device) = self.prefs.device(&id) else { return };
+        let asked = matches!(&self.fingerprint, Some(FingerprintView::Scanning { device }) if *device == id);
         let saved = device.known_fingerprint();
         let found = fingerprint.and_then(|f| handoff::check_fingerprint(&f).ok());
         let matches = saved.as_ref().zip(found.as_ref()).map(|(a, b)| a == b);
@@ -1642,7 +1652,10 @@ impl Engine {
                         self.mismatched.remove(&id);
                     }
                     self.trusted.insert((id.clone(), spot.clone()));
+                    self.learn_host(&id, &spot, now);
                 }
+                // 用户正在核对的，由用户决定。
+                (None, Some(found)) if !asked => self.learn_fingerprint(&id, &spot, found, now),
                 // 绝不用新指纹自动替换已保存的。
                 (Some(false), Some(found)) => {
                     self.mismatched.insert(id.clone(), Mismatch { ifindex: Some(spot.ifindex), addr: spot.addr, found: found.clone() });
@@ -1657,7 +1670,6 @@ impl Engine {
             }
         }
         let elsewhere = self.mismatched.get(&id).is_some_and(|m| !m.at(spot.ifindex, spot.addr));
-        let asked = matches!(&self.fingerprint, Some(FingerprintView::Scanning { device }) if *device == id);
         if asked {
             self.fingerprint = Some(match found {
                 Some(fingerprint) => FingerprintView::Found { device: id, fingerprint, matches_saved: matches, elsewhere },

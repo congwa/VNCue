@@ -50,7 +50,7 @@ The user name, SSH port, shared folder and Tailscale are under Connection. You n
 
 ## The SSH fingerprint changed
 
-VNCue uses the SSH fingerprint to confirm that a new address still belongs to the same Mac. Pairing records it for you.
+VNCue uses the SSH fingerprint to confirm that a new address still belongs to the same Mac. Pairing or connecting for the first time records it for you. Without pairing, the other Mac needs Remote Login turned on for this.
 
 If the fingerprint changes, VNCue stops connecting and tells you. It never replaces a saved fingerprint by itself. The Mac's page shows the saved fingerprint and the one seen later, even after VNCue restarts.
 
@@ -108,9 +108,11 @@ Both Macs need a version with this feature.
 
 ### When the other Mac's address or name changes
 
-You don't need to do anything. VNCue uses the new IP address and still recognizes a renamed Mac, keeping its settings and pairing. If you added a Mac by IP address, VNCue learns its host name after pairing.
+You don't need to do anything. VNCue uses the new IP address and still recognizes a renamed Mac, keeping its settings and pairing. This also works without pairing, once you have connected.
 
-While disconnected, VNCue recognizes a Mac by its SSH host key, so at least one of the two needs Remote Login turned on. A Mac that isn't paired but whose SSH fingerprint was saved is recognized too, if it has Remote Login turned on. Otherwise, you choose which Mac it is once after a rename.
+If you add a Mac by IP address, VNCue records its host name when it can find that Mac nearby, or after pairing. A Mac that is neither nearby nor paired can only be reached at that address.
+
+While disconnected, VNCue recognizes a Mac by its SSH host key, so at least one of the two needs Remote Login turned on. A Mac that isn't paired is recognized by the SSH fingerprint recorded when you first connected. It needs Remote Login turned on both then and after the rename. Without a fingerprint, you choose which Mac it is if the names differ only by a number such as “(2)”. Otherwise, add it again.
 
 ### Unpair
 
