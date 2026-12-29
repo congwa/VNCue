@@ -923,14 +923,16 @@ async fn batches_wait_for_their_turn() {
     a.sent("排着两批", |s| s.queued == 2 && s.stage == Stage::Sending).await;
     a.until("菜单里也能看到", |_| a.courier.status().is_some_and(|s| s.queued == 2)).await;
     a.courier.cancel();
+    a.sent("全部传完", |s| s.stage == Stage::Done && s.queued == 0).await;
+    // 取消的那一批由对方清理，可能稍晚一点。
+    let all = ["三.txt", "二.txt", "先放下的.txt"];
     for _ in 0..500 {
-        if b.landed().len() == 3 {
+        if b.landed() == all {
             break;
         }
         sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(b.landed(), ["三.txt", "二.txt", "先放下的.txt"]);
-    a.sent("全部传完", |s| s.stage == Stage::Done && s.queued == 0).await;
+    assert_eq!(b.landed(), all);
 }
 
 /// 对方中途关掉接收，或这边取消，都不留下半个文件。
