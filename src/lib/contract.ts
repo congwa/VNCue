@@ -16,6 +16,22 @@ export type Tailnet = { "kind": "node", id: string, name: string, } | { "kind": 
 
 export type ChangedFingerprint = { fingerprint: string, address: string, };
 
+export type AllowedPort = { port: number, program: string, };
+
+export type Tunnel = { pair: string, 
+/**
+ * 对方设备的标识。
+ */
+peer: string, user: string, port: number, hostKey: string | null, auto: boolean, 
+/**
+ * 不开放给对方的系统服务。
+ */
+hidden: Array<Service>, allowed: Array<AllowedPort>, 
+/**
+ * 每项服务上次用的入口端口。
+ */
+entries: { [key in string]?: number }, };
+
 export type Device = { id: string, 
 /**
  * 编辑冲突检查用，每次修改加一。
@@ -36,7 +52,7 @@ route: RoutePolicy | null, autoOpen: boolean, sshUser: string | null, sshPort: n
 /**
  * 读到过与保存的不同的指纹，核对前不连接。重启后仍然有效。
  */
-changedFingerprint: ChangedFingerprint | null, share: string | null, tailnet: Tailnet | null, };
+changedFingerprint: ChangedFingerprint | null, share: string | null, tailnet: Tailnet | null, tunnel: Tunnel | null, };
 
 export type DeviceDraft = { name: string, route: RoutePolicy | null, 
 /**
@@ -58,7 +74,9 @@ export type Via = { "kind": "best" } | { "kind": "wired" } | { "kind": "once", "
 
 export type Page = "home" | "find" | "all" | "device" | "diagnose" | "settings" | "about";
 
-export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevices", hosts: Array<string>, default: string | null, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "installCli" } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
+export type TunnelCommand = { "kind": "pair", device: string, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, };
+
+export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevices", hosts: Array<string>, default: string | null, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "openSharingSettings" } | { "type": "installCli" } | { "type": "tunnel", action: TunnelCommand, } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
 
 export type CommandError = { "type": "unknownDevice" } | { "type": "invalid", field: InvalidInput, } | { "type": "conflict", current: Device, } | { "type": "alreadyAdded" } | { "type": "noAddress" } | { "type": "saveFailed" } | { "type": "shortcutTaken" } | { "type": "notAllowed" } | { "type": "failed", message: string, };
 
@@ -85,6 +103,40 @@ export type RouteView = { link: Link, state: RouteState, latencyMs: number | nul
 export type IdentityCandidate = { host: string, name: string, link: Link | null, known: boolean, };
 
 export type ServiceFailure = { service: Service, reason: FailReason, };
+
+export type TunnelProblem = "hostKey" | "denied" | "version" | "loginOff";
+
+export type TunnelState = "off" | "waiting" | "connecting" | "up" | "switching" | "backoff" | "blocked";
+
+export type OfferView = { id: string, service: Service | null, name: string, address: string | null, };
+
+export type ShareView = { service: Service, on: boolean, 
+/**
+ * 系统里已经打开。
+ */
+available: boolean, };
+
+export type PortView = { port: number, program: string, allowed: boolean, running: boolean, };
+
+export type TunnelView = { auto: boolean, state: TunnelState, problem: TunnelProblem | null, 
+/**
+ * 走哪条线路。由对方连过来时不知道。
+ */
+link: Link | null, 
+/**
+ * 对方开放的服务。
+ */
+offers: Array<OfferView>, 
+/**
+ * 向对方开放的系统服务。
+ */
+shared: Array<ShareView>, ports: Array<PortView>, };
+
+export type PairStep = "signingIn" | "terminal" | "checking" | "askInstall" | "installing" | "exchanging" | "verifying";
+
+export type PairError = "unreachable" | "loginOff" | "hostKey" | "signIn" | "timedOut" | "noDesktop" | "unsupported" | "notPackaged" | "install" | "incompatible" | "notVerified" | "failed";
+
+export type PairingView = { step: PairStep, error: PairError | null, };
 
 export type DeviceView = { config: Device, 
 /**
@@ -119,6 +171,10 @@ changedFingerprint: string | null,
  * 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
  */
 autoOpenNeedsTrust: boolean, 
+/**
+ * 没有配对时为空。
+ */
+tunnel: TunnelView | null, pairing: PairingView | null, 
 /**
  * 屏幕共享的三条线路，供菜单和设备页使用。
  */

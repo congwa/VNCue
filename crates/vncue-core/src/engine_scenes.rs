@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::contract::up_to_date;
+use crate::tunnel_wire::{Card, Offer};
 use serde_json::{Map, Value, json};
 
 const TB: u32 = 7;
@@ -63,6 +64,38 @@ fn plugged() -> Sim {
     s.ifaces(vec![wifi_iface(), usb_iface()]);
     up(&mut s, MINI.0, MINI.1, USB, "169.254.10.2", 1);
     settle(&mut s);
+    s
+}
+
+/// 已经配对并连通，双方都开放了一些服务。
+fn tunneled() -> Sim {
+    let mut s = plugged();
+    let (pair, key) = ("0".repeat(32), format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "a".repeat(43)));
+    let id = || MINI.0.to_string();
+    s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: id() } }).unwrap();
+    let send = |s: &mut Sim, event| s.send(Event::Tunnel { event });
+    let card = Card {
+        protocol: 1,
+        pair: pair.clone(),
+        machine: "f".repeat(32),
+        name: MINI.1.into(),
+        host: "mac-mini.local".into(),
+        user: "me".into(),
+        port: 22,
+        key: key.clone(),
+        host_key: Some(key),
+    };
+    send(&mut s, TunnelEvent::Trial { device: Some(id()), card });
+    let conn = 1;
+    send(&mut s, TunnelEvent::Up { conn, host_key: None });
+    let port = |port, program: &str| LocalPort { port, program: program.into() };
+    let local = LocalServices { login: true, screen: false, files: true, ports: vec![port(3000, "node"), port(5432, "postgres")] };
+    send(&mut s, TunnelEvent::Local { local });
+    s.cmd(Command::Tunnel { action: TunnelCommand::Allow { device: id(), port: 3000, program: "node".into(), on: true } }).unwrap();
+    let offer = |id: &str, service, name: &str| Offer { id: id.into(), service, name: name.into() };
+    let offers = vec![offer("ssh", Some(Service::Ssh), "SSH"), offer("port-8080", None, "java 8080")];
+    send(&mut s, TunnelEvent::Offers { conn, offers });
+    send(&mut s, TunnelEvent::Entries { pair, ports: [("ssh".into(), 52001), ("port-8080".into(), 52002)].into() });
     s
 }
 
@@ -146,6 +179,28 @@ fn scenes() -> Vec<(&'static str, Sim)> {
             see(&mut s, &[("169.254.10.2", USB)]);
             s.ifaces(vec![wifi_iface()]);
             s.run(3_000);
+            s
+        }),
+        ("tunnel", tunneled()),
+        ("tunnelBlocked", {
+            let mut s = tunneled();
+            let conn = 1;
+            s.send(Event::Tunnel { event: TunnelEvent::Down { conn, reason: crate::tunnel::DownReason::Lost } });
+            s.run(1_500);
+            let conn = 2;
+            s.send(Event::Tunnel { event: TunnelEvent::Down { conn, reason: crate::tunnel::DownReason::Denied } });
+            s
+        }),
+        ("pairing", {
+            let mut s = plugged();
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into() } }).unwrap();
+            s.send(Event::Tunnel { event: TunnelEvent::PairStep { device: MINI.0.into(), step: PairStep::AskInstall } });
+            s
+        }),
+        ("pairFailed", {
+            let mut s = plugged();
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into() } }).unwrap();
+            s.send(Event::Tunnel { event: TunnelEvent::PairFailed { device: MINI.0.into(), error: PairError::NotVerified } });
             s
         }),
         ("offline", {

@@ -87,7 +87,16 @@ try {
   assert.equal(installed(), next);
 
   step("移除");
+  // 配对留下的授权和密钥一起清理，用户自己的内容不动。
+  const data = join(home, "Library/Application Support/io.github.congwa.vncue");
+  const pair = "a".repeat(32);
+  mkdirSync(join(data, "tunnels", pair), { recursive: true });
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  const keys = join(home, ".ssh/authorized_keys");
+  writeFileSync(keys, `ssh-rsa AAAA me\nrestrict,command="x" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${"a".repeat(43)} vncue:${pair}\n`);
   assert.match(vncue(["uninstall"]), /已移除/);
+  assert.equal(readFileSync(keys, "utf8"), "ssh-rsa AAAA me\n");
+  assert.ok(!existsSync(join(data, "tunnels", pair)));
   assert.ok(!existsSync(app));
   assert.equal(running(), "");
   vncue(["uninstall"]);

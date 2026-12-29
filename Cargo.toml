@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/vncue-core", "crates/vncue-macos", "crates/vncue-cli", "src-tauri"]
+members = ["crates/vncue-core", "crates/vncue-keys", "crates/vncue-macos", "crates/vncue-cli", "src-tauri"]
 
 [workspace.package]
 version = "0.1.1"
@@ -11,6 +11,7 @@ repository = "https://github.com/congwa/VNCue"
 
 [workspace.dependencies]
 vncue-core = { path = "crates/vncue-core" }
+vncue-keys = { path = "crates/vncue-keys" }
 vncue-macos = { path = "crates/vncue-macos" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -41,6 +41,11 @@ impl Store {
         Ok((store, prefs))
     }
 
+    /// 偏好由更新的版本写入，自己读不懂，也不知道里面有哪些配对。
+    pub fn unreadable(&self) -> bool {
+        self.read_only
+    }
+
     fn file(&self) -> PathBuf {
         self.dir.join("preferences.json")
     }

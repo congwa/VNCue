@@ -1,7 +1,9 @@
 //! 后台任务：唯一持有状态机，串行处理全部输入，执行它要求的动作。
 
+use crate::pairing::{self, Mine, Pairing, Pairings};
 use crate::store::Store;
 use crate::tray::{Tray, on_main};
+use crate::tunnel::{Called, Me, Tunnels, authorized_keys};
 use crate::window::Windows;
 use crate::{app_menu, cli_install, shortcut, updater};
 use std::collections::HashMap;
@@ -11,13 +13,17 @@ use tauri::AppHandle;
 use tauri::ipc::Channel;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use vncue_core::command::{Command, CommandError, Page, Source, Via};
-use vncue_core::engine::{Ack, Effect, Engine, Event};
-use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, match_name};
+use vncue_core::engine::{Ack, Effect, Engine, Event, TunnelEffect, TunnelEvent};
+use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, TunnelLine, match_name};
 use vncue_core::model::{Link, Millis, Service};
 use vncue_core::prefs::{Language, SettingChange, Settings};
 use vncue_core::text::{Lang, T};
-use vncue_core::view::{Access, Facts, FailReason, Push, PushBody, Snapshot};
-use vncue_macos::{clock, dnssd::Discovery, keyscan, login, net, notify::Notifier, open, power, probe, sessions, tailscale};
+use vncue_core::view::{Access, Facts, FailReason, LocalServices, Push, PushBody, Snapshot};
+use vncue_keys::authorized_keys::AuthorizedKeys;
+use vncue_keys::tunnel_keys::TunnelKeys;
+use vncue_macos::{
+    clock, dnssd::Discovery, keyscan, listeners, login, net, notify::Notifier, open, pair_ssh, power, probe, sessions, tailscale,
+};
 
 const OBSERVE: Duration = Duration::from_secs(3);
 /// 刚启动时，命令行最多等这么久让线路测出结论。
@@ -36,6 +42,7 @@ enum Msg {
     Resync,
     Push(PushBody),
     Report(bool, oneshot::Sender<String>),
+    Agent(tokio::net::UnixStream),
     Facts(Box<dyn FnOnce(&mut Facts) + Send>),
     Stop(oneshot::Sender<()>),
 }
@@ -51,6 +58,10 @@ impl Handle {
 
     pub fn event(&self, event: Event) {
         self.send(Msg::Event(event));
+    }
+
+    pub fn agent(&self, stream: tokio::net::UnixStream) {
+        self.send(Msg::Agent(stream));
     }
 
     pub fn command(&self, source: Source, command: Command) {
@@ -134,6 +145,11 @@ struct Runtime {
     /// 同一个请求可能有几个终端在等。
     requests: HashMap<u64, Vec<(String, Service, oneshot::Sender<Reply>)>>,
     probes: Arc<Semaphore>,
+    tunnels: Tunnels,
+    pairing: Pairing,
+    pairings: Pairings,
+    /// 上次看到的本机服务。
+    local: Arc<std::sync::Mutex<Option<LocalServices>>>,
 }
 
 /// 状态机的时间。用单调时钟，改系统时间不影响等待和检测。
@@ -161,6 +177,7 @@ pub struct Receiver(mpsc::UnboundedReceiver<Msg>);
 pub struct Parts {
     pub app: AppHandle,
     pub handle: Handle,
+    pub dir: std::path::PathBuf,
     pub store: Store,
     pub prefs: vncue_core::prefs::Prefs,
     pub tray: Arc<Tray>,
@@ -168,8 +185,9 @@ pub struct Parts {
 }
 
 pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
-    let Parts { app, handle, store, prefs, tray, windows } = parts;
+    let Parts { app, handle, dir, store, prefs, tray, windows } = parts;
     let settings = prefs.settings.clone();
+    let unreadable = store.unreadable();
     let mut engine = Engine::new(prefs, &net::local_host(), Box::new(move |p| store.save(p)));
     if cfg!(debug_assertions) && std::env::var_os("VNCUE_ALLOW_SELF").is_some() {
         engine.allow_self();
@@ -195,6 +213,41 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         cli_path: cli_install::installed(),
         window_failed: false,
     };
+    let keys = TunnelKeys::new(&dir);
+    let program = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default().with_file_name("vncue");
+    let grants = AuthorizedKeys::new(authorized_keys(&dir), program.clone());
+    if !unreadable {
+        // 应用可能换了位置，或上次在配对中途退出。
+        let pairs = engine.pairs();
+        for result in [keys.retain(&pairs), grants.retain(&pairs)] {
+            if let Err(e) = result {
+                tracing::warn!(kind = ?e.kind(), "没有整理隧道的密钥");
+            }
+        }
+    }
+    let send: Arc<dyn Fn(TunnelEvent) + Send + Sync> = {
+        let handle = handle.clone();
+        Arc::new(move |event| handle.event(Event::Tunnel { event }))
+    };
+    let me = Me { machine: engine.machine().to_owned(), version: facts.version.clone() };
+    let tunnels = {
+        let send = send.clone();
+        Tunnels::new(me, keys.clone(), grants.clone(), move |event| send(event))
+    };
+    let host = net::local_host();
+    let name = net::computer_name().unwrap_or_else(|| host.trim_end_matches(".local").to_owned());
+    if !host.is_empty() {
+        tunnels.rename(Called { host: host.clone(), name: name.clone() });
+    }
+    let pairing = Pairing {
+        mine: Mine { machine: engine.machine().to_owned(), name, host, user: pairing::user() },
+        keys,
+        grants,
+        send,
+        app: program.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Into::into),
+        places: pair_ssh::Places::default(),
+        options: vec![],
+    };
     let mut rt = Runtime {
         app,
         handle: handle.clone(),
@@ -207,6 +260,10 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         waiting: vec![],
         requests: HashMap::new(),
         probes: Arc::new(Semaphore::new(MAX_PROBES)),
+        tunnels,
+        pairing,
+        pairings: Pairings::default(),
+        local: Arc::default(),
     };
     rt.windows.set_theme(settings.appearance);
     // 首次读取的接口和锁屏状态是起点，不算插线。
@@ -217,6 +274,9 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         let handle = handle.clone();
         net::Watcher::new(move || handle.event(Event::Ifaces { ifaces: net::snapshot() }))
     };
+    if rt.engine.wants_local() {
+        rt.look_around();
+    }
     rt.engine.start(now());
     rt.settle();
 
@@ -224,6 +284,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
     observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let wake = rt.engine.next_wake().map(|at| Duration::from_millis(at.saturating_sub(now()).max(1)));
+        let sharing = rt.engine.wants_local();
         let watching = rt.engine.wants_observation(now()) || rt.attached.is_some();
         tokio::select! {
             msg = rx.recv() => {
@@ -231,6 +292,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
                 if let Msg::Stop(done) = msg {
                     drop(watcher);
                     rt.discovery.stop();
+                    rt.leave().await;
                     let _ = done.send(());
                     break;
                 }
@@ -241,6 +303,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
                         Ok(Msg::Stop(done)) => {
                             drop(watcher);
                             rt.discovery.stop();
+                            rt.leave().await;
                             let _ = done.send(());
                             return;
                         }
@@ -250,7 +313,15 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
                 }
             }
             () = sleep(wake) => rt.engine.handle(Event::Tick, now()),
-            _ = observe.tick(), if watching => rt.observe(),
+            _ = observe.tick(), if watching || sharing => {
+                if watching {
+                    rt.observe();
+                }
+                if sharing {
+                    rt.check_name();
+                    rt.look_around();
+                }
+            }
         }
         rt.settle();
     }
@@ -314,6 +385,10 @@ impl Runtime {
             Msg::Report(full, reply) => {
                 let _ = reply.send(vncue_core::report::build(&self.engine.snapshot(now()), &open::system(), full));
             }
+            Msg::Agent(stream) => {
+                let tunnels = self.tunnels.clone();
+                tokio::spawn(async move { tunnels.incoming(stream).await });
+            }
             Msg::Facts(change) => self.change_facts(change),
             Msg::Stop(_) => unreachable!("在主循环处理"),
         }
@@ -323,6 +398,69 @@ impl Runtime {
         let mut facts = self.engine.facts().clone();
         change(&mut facts);
         self.engine.handle(Event::Facts { facts: Box::new(facts) }, now());
+    }
+
+    /// 断开隧道，取消还在进行的配对。
+    async fn leave(&mut self) {
+        self.pairings.stop();
+        self.tunnels.stop().await;
+    }
+
+    /// 用户可能改了电脑名称。
+    fn check_name(&mut self) {
+        let host = net::local_host();
+        let name = net::computer_name().unwrap_or_else(|| host.trim_end_matches(".local").to_owned());
+        let mine = &mut self.pairing.mine;
+        if host.is_empty() || (mine.host == host && mine.name == name) {
+            return;
+        }
+        (mine.host, mine.name) = (host.clone(), name.clone());
+        self.engine.set_local_host(&host);
+        self.tunnels.rename(Called { host, name });
+    }
+
+    /// 看看本机打开了哪些服务。要读很多进程，放到后台，有变化才通知。
+    fn look_around(&self) {
+        let (handle, last) = (self.handle.clone(), self.local.clone());
+        tokio::task::spawn_blocking(move || {
+            let local = listeners::local();
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_ref() != Some(&local) {
+                *last = Some(local.clone());
+                handle.event(Event::Tunnel { event: TunnelEvent::Local { local } });
+            }
+        });
+    }
+
+    fn tunnel(&mut self, effect: TunnelEffect) {
+        match effect {
+            TunnelEffect::Pair { device, path, host, user, fingerprint } => {
+                self.check_name();
+                let login = pair_ssh::Login { host, addr: path.addr, ifindex: path.ifindex, port: path.port, user, fingerprint };
+                let note = self.engine.facts().lang.t(T::PairTerminal).to_owned();
+                self.look_around();
+                let terminal = Arc::new(|script: std::path::PathBuf| {
+                    on_main(move || {
+                        open::open_script(&script);
+                    });
+                });
+                self.pairings.start(self.pairing.clone(), device, login, note, terminal);
+            }
+            TunnelEffect::Find { device, host, spot, port, proof } => {
+                let handle = self.handle.clone();
+                tokio::spawn(async move {
+                    let (same, fingerprint) = keyscan::holds(spot.addr, spot.ifindex, port, &proof).await;
+                    handle.event(Event::Tunnel { event: TunnelEvent::Checked { device, host, spot, same, fingerprint } });
+                });
+            }
+            TunnelEffect::PairInstall { device } => self.pairings.install(&device),
+            TunnelEffect::PairCancel { device } => self.pairings.cancel(&device),
+            TunnelEffect::Open { service: Some(service), url } => on_main(move || open::open(service, &url, |_| ())),
+            TunnelEffect::Open { service: None, url } => on_main(move || {
+                open::open_entry(&url);
+            }),
+            other => self.tunnels.execute(other),
+        }
     }
 
     fn observe(&mut self) {
@@ -460,6 +598,7 @@ impl Runtime {
                 tokio::spawn(async move { handle.event(Event::Tailnet { state: tailscale::state().await }) });
             }
             Effect::Show { page, device } => self.windows.show(page, device),
+            Effect::Tunnel(effect) => self.tunnel(effect),
             Effect::App(command) => self.app_command(command),
         }
     }
@@ -468,6 +607,9 @@ impl Runtime {
         match command {
             Command::OpenPrivacySettings => on_main(|| {
                 open::open_settings(open::Pane::LocalNetwork);
+            }),
+            Command::OpenSharingSettings => on_main(|| {
+                open::open_settings(open::Pane::Sharing);
             }),
             Command::OpenLoginSettings => on_main(login::open_settings),
             Command::CheckUpdate => updater::check(&self.app, &self.handle),
@@ -519,8 +661,8 @@ impl Runtime {
         let time = now();
         let settling = self.engine.settling(time);
         for w in std::mem::take(&mut self.waiting) {
-            let plain_connect = matches!(w.action, Action::Connect { print_only: false, .. });
-            // 连接请求由状态机自己等待，其余等线路测出结论。
+            let plain_connect = matches!(w.action, Action::Connect { print_only: false, .. } | Action::Pair { .. });
+            // 连接请求由状态机自己等待，配对与线路无关，其余等线路测出结论。
             if settling && time < w.until && !plain_connect {
                 self.waiting.push(w);
             } else {
@@ -569,6 +711,33 @@ impl Runtime {
                     }
                 }
             },
+            Action::Tunnel { device } => match device.as_deref().map(|q| pick(&snapshot, Some(q))).transpose() {
+                Err(e) => Err(e),
+                Ok(only) => Ok(Reply::Tunnels {
+                    lang,
+                    devices: snapshot
+                        .devices
+                        .iter()
+                        .filter(|d| only.as_ref().is_none_or(|(id, _)| *id == d.config.id))
+                        .filter_map(|d| {
+                            let t = d.tunnel.clone()?;
+                            Some(TunnelLine { name: d.label(), state: t.state, problem: t.problem, link: t.link, offers: t.offers })
+                        })
+                        .collect(),
+                }),
+            },
+            Action::Pair { card } => {
+                self.check_name();
+                let work = self.pairing.clone();
+                // 要生成密钥，不占用主循环。
+                tokio::task::spawn_blocking(move || {
+                    let _ = reply.send(match work.answer(*card) {
+                        Some(card) => Reply::Paired { card: Box::new(card) },
+                        None => Reply::Error { code: ErrorCode::Failed, message: "Pairing failed. / 配对没有成功。".into() },
+                    });
+                });
+                return;
+            }
             Action::Diagnose { device } => pick(&snapshot, device.as_deref()).and_then(|(id, name)| {
                 let d = self
                     .engine

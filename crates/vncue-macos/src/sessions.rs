@@ -9,6 +9,7 @@ use vncue_core::model::Service;
 const PROC_PIDFDSOCKETINFO: i32 = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
 const SOCKINFO_TCP: i32 = 2;
+const TCP_LISTEN: i32 = 1;
 const TCP_ESTABLISHED: i32 = 4;
 const INI_IPV4: u8 = 0x1;
 
@@ -18,6 +19,7 @@ mod layout {
     pub const SIZE: usize = 792;
     pub const KIND: usize = 256;
     pub const REMOTE_PORT: usize = 264;
+    pub const LOCAL_PORT: usize = 268;
     pub const VERSION: usize = 288;
     pub const REMOTE_ADDR: usize = 296;
     pub const LOCAL_ADDR: usize = 312;
@@ -32,6 +34,11 @@ pub fn observe() -> (Vec<Seen>, bool) {
 }
 
 fn connections(pid: i32) -> Vec<Seen> {
+    sockets(pid).iter().filter_map(endpoint).collect()
+}
+
+/// 一个进程打开的全部 TCP 套接字。
+pub(crate) fn sockets(pid: i32) -> Vec<Raw> {
     let unit = size_of::<libc::proc_fdinfo>() as i32;
     let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if bytes <= 0 {
@@ -44,24 +51,43 @@ fn connections(pid: i32) -> Vec<Seen> {
         return vec![];
     }
     unsafe { fds.set_len((bytes / unit) as usize) };
-    fds.iter().filter(|fd| fd.proc_fdtype == PROX_FDTYPE_SOCKET).filter_map(|fd| endpoint(pid, fd.proc_fd)).collect()
+    fds.iter().filter(|fd| fd.proc_fdtype == PROX_FDTYPE_SOCKET).filter_map(|fd| read(pid, fd.proc_fd)).collect()
 }
 
-fn endpoint(pid: i32, fd: i32) -> Option<Seen> {
+pub(crate) struct Raw([u8; layout::SIZE]);
+
+impl Raw {
+    fn int(&self, at: usize) -> i32 {
+        i32::from_ne_bytes(self.0[at..at + 4].try_into().expect("四个字节"))
+    }
+
+    fn port(&self, at: usize) -> u16 {
+        u16::from_be(self.int(at) as u16)
+    }
+
+    fn ip(&self, at: usize) -> IpAddr {
+        to_ip(self.0[at..at + 16].try_into().expect("十六个字节"), self.0[layout::VERSION] & INI_IPV4 != 0)
+    }
+
+    /// 正在监听的地址和端口。
+    pub(crate) fn listening(&self) -> Option<(IpAddr, u16)> {
+        (self.int(layout::TCP_STATE) == TCP_LISTEN).then(|| (self.ip(layout::LOCAL_ADDR), self.port(layout::LOCAL_PORT)))
+    }
+}
+
+fn read(pid: i32, fd: i32) -> Option<Raw> {
     let mut raw = [0u8; layout::SIZE];
     let got = unsafe { libc::proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, raw.as_mut_ptr().cast(), raw.len() as i32) };
-    if got != raw.len() as i32 {
+    let raw = (got == raw.len() as i32).then_some(Raw(raw))?;
+    (raw.int(layout::KIND) == SOCKINFO_TCP).then_some(raw)
+}
+
+fn endpoint(raw: &Raw) -> Option<Seen> {
+    if raw.int(layout::TCP_STATE) != TCP_ESTABLISHED {
         return None;
     }
-    let int = |at: usize| i32::from_ne_bytes(raw[at..at + 4].try_into().expect("四个字节"));
-    let addr = |at: usize| -> [u8; 16] { raw[at..at + 16].try_into().expect("十六个字节") };
-    if int(layout::KIND) != SOCKINFO_TCP || int(layout::TCP_STATE) != TCP_ESTABLISHED {
-        return None;
-    }
-    let v4 = raw[layout::VERSION] & INI_IPV4 != 0;
-    let remote = to_ip(addr(layout::REMOTE_ADDR), v4);
-    let ifindex = net::index_of(to_ip(addr(layout::LOCAL_ADDR), v4)).unwrap_or(0);
-    Some(Seen { service: Service::Screen, remote, port: u16::from_be(int(layout::REMOTE_PORT) as u16), ifindex })
+    let ifindex = net::index_of(raw.ip(layout::LOCAL_ADDR)).unwrap_or(0);
+    Some(Seen { service: Service::Screen, remote: raw.ip(layout::REMOTE_ADDR), port: raw.port(layout::REMOTE_PORT), ifindex })
 }
 
 fn to_ip(raw: [u8; 16], v4: bool) -> IpAddr {

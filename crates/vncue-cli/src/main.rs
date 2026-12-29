@@ -2,6 +2,7 @@
 
 mod client;
 mod show;
+mod tunnel;
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
@@ -16,6 +17,7 @@ vncue: open another Mac by name / 按名称连接另一台 Mac
   vncue screen [NAME] [OPTIONS]    Screen Sharing / 屏幕共享
   vncue ssh    [NAME] [OPTIONS]    SSH in Terminal / 在终端中打开 SSH
   vncue files  [NAME] [OPTIONS]    Shared folders in Finder / 在访达中打开共享文件夹
+  vncue tunnel [NAME] [--json]     Tunnels and local addresses / 隧道与本机访问地址
   vncue diagnose [NAME]            Check each service / 逐项检查
 
   -w, --wired     Wired connections only / 仅有线
@@ -36,10 +38,12 @@ enum Parsed {
     Help,
     Version,
     Run(Action),
+    /// 供脚本读取的格式。
+    Json(Action),
 }
 
 fn parse(args: &[String]) -> Result<Parsed, String> {
-    let (mut wired, mut print_only, mut words) = (false, false, vec![]);
+    let (mut wired, mut print_only, mut json, mut words) = (false, false, false, vec![]);
     let mut literal = false;
     for a in args {
         match a.as_str() {
@@ -49,11 +53,15 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             "-V" | "--version" => return Ok(Parsed::Version),
             "-w" | "--wired" => wired = true,
             "-a" | "--address" => print_only = true,
+            "--json" => json = true,
             flag if flag.starts_with('-') => return Err(format!("Unknown option / 未知选项: {flag}")),
             word => words.push(word),
         }
     }
     let Some((command, rest)) = words.split_first() else { return Ok(Parsed::Help) };
+    if json && *command != "tunnel" {
+        return Err(format!("Unexpected argument for {command} / {command} 不接受这个参数"));
+    }
     // 名称里可能有空格，不加引号也能用。
     let device = (!rest.is_empty()).then(|| rest.join(" "));
     let connect = |service| Action::Connect { service, device: device.clone(), wired, print_only };
@@ -63,14 +71,19 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
         "files" => connect(Service::Files),
         "status" if device.is_none() && !wired && !print_only => Action::Status,
         "diagnose" if !wired && !print_only => Action::Diagnose { device },
-        "status" | "diagnose" => return Err(format!("Unexpected argument for {command} / {command} 不接受这个参数")),
+        "tunnel" if !wired && !print_only => Action::Tunnel { device },
+        "status" | "diagnose" | "tunnel" => return Err(format!("Unexpected argument for {command} / {command} 不接受这个参数")),
         other => return Err(format!("Unknown command / 未知命令: {other}")),
     };
-    Ok(Parsed::Run(action))
+    Ok(if json { Parsed::Json(action) } else { Parsed::Run(action) })
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 这几条由 sshd、配对流程和卸载脚本调用，不对用户列出。
+    if let Some(code) = tunnel::internal(&args) {
+        return code.into();
+    }
     let action = match parse(&args) {
         Ok(Parsed::Help) => {
             println!("{HELP}");
@@ -81,6 +94,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Run(action)) => action,
+        Ok(Parsed::Json(action)) => return tunnel::json(&action).into(),
         Err(message) => {
             eprintln!("{message}\n\n{HELP}");
             return USAGE.into();
@@ -120,6 +134,15 @@ fn run(action: Action) -> u8 {
             println!("{reason}");
             if checks.iter().all(|c| c.ok) { 0 } else { FAILED }
         }
+        Reply::Tunnels { devices, lang } => {
+            if devices.is_empty() {
+                println!("{}", lang.t(T::TunnelNone));
+            }
+            print!("{}", show::tunnels(&devices, lang));
+            0
+        }
+        // 只在配对时出现。
+        Reply::Paired { .. } => FAILED,
         Reply::Ambiguous { candidates, lang } => match choose(&candidates, lang) {
             Some(name) => run(renamed(action, name)),
             None => USAGE,
@@ -152,7 +175,8 @@ fn renamed(action: Action, name: String) -> Action {
     match action {
         Action::Connect { service, wired, print_only, .. } => Action::Connect { service, device: Some(name), wired, print_only },
         Action::Diagnose { .. } => Action::Diagnose { device: Some(name) },
-        Action::Status => Action::Status,
+        Action::Tunnel { .. } => Action::Tunnel { device: Some(name) },
+        other @ (Action::Status | Action::Pair { .. }) => other,
     }
 }
 
@@ -178,7 +202,7 @@ mod tests {
 
     #[test]
     fn rejects_anything_unknown() {
-        for bad in ["run ls", "screen --exec x", "status --wired", "open vnc://x"] {
+        for bad in ["status --json", "tunnel -w", "run ls", "screen --exec x", "status --wired", "open vnc://x"] {
             assert!(parse(&bad.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).is_err(), "{bad}");
         }
     }

@@ -5,11 +5,14 @@
 pub mod clock;
 pub mod dnssd;
 pub mod keyscan;
+pub mod listeners;
 pub mod login;
 pub mod net;
 pub mod notify;
 pub mod open;
+pub mod pair_ssh;
 pub mod power;
 pub mod probe;
 pub mod sessions;
 pub mod tailscale;
+pub mod tunnel_ssh;

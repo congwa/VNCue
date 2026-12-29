@@ -4,7 +4,7 @@
 //! 需要等待的事情都换算成下一次唤醒时间，不做轮询。
 
 use crate::actions;
-use crate::command::{Command, CommandError, Page, Source, Via};
+use crate::command::{Command, CommandError, Page, Source, TunnelCommand, Via};
 use crate::handoff;
 use crate::health::{Health, Status};
 use crate::model::*;
@@ -15,6 +15,10 @@ use crate::view::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
+
+#[path = "engine_tunnel.rs"]
+mod tunnels;
+pub use tunnels::{Proof, TunnelEffect, TunnelEvent, compatible, entry_address};
 
 /// 接口变化后先等事件合并，再开始探测。
 const SETTLE: Millis = 300;
@@ -86,6 +90,7 @@ pub enum Event {
     Fingerprint { device: DeviceId, spot: Spot, fingerprint: Option<String> },
     MenuOpen { open: bool },
     WindowFocused,
+    Tunnel { event: TunnelEvent },
     Tick,
 }
 
@@ -144,6 +149,7 @@ pub enum Effect {
     },
     /// 把已经打开的系统应用带到前面，不新建会话。
     Activate(Service),
+    Tunnel(TunnelEffect),
     /// 需要应用层执行的操作，例如检查更新和退出。
     App(Command),
 }
@@ -169,6 +175,10 @@ enum Cause {
     Dropped(Key, Link),
     Failed(Key),
     Identity(DeviceId),
+    /// 对方主动配对成功。
+    Paired(DeviceId),
+    /// 允许过的端口被别的程序占用。
+    Port(DeviceId, u16),
 }
 
 /// 一次连接请求。每个请求恰好结束一次，见 [`Engine::finish`]。
@@ -365,6 +375,7 @@ pub struct Engine {
     effects: Vec<Effect>,
     wake: Option<Millis>,
     allow_self: bool,
+    tunnels: tunnels::Tunnels,
 }
 
 impl Engine {
@@ -424,6 +435,7 @@ impl Engine {
             effects: vec![],
             wake: None,
             allow_self: false,
+            tunnels: tunnels::Tunnels::default(),
         }
     }
 
@@ -466,6 +478,11 @@ impl Engine {
         self.prefs.default_device.clone()
     }
 
+    /// 这台 Mac 改了主机名。
+    pub fn set_local_host(&mut self, host: &str) {
+        self.local_host = normalize_host(host);
+    }
+
     // ---- 输入 ----
 
     pub fn handle(&mut self, event: Event, now: Millis) {
@@ -478,6 +495,12 @@ impl Engine {
                     // 对方可能刚打开这项服务，之前测得不通的结论不再可信。
                     self.health
                         .retain(|p, h| p.service != record.key.service || h.status() != Status::Down || !record.addrs.contains(&p.addr));
+                }
+                if !self.records.contains_key(&record.key) {
+                    self.tunnels.kick(now);
+                }
+                if record.key.service == Service::Ssh && self.records.get(&record.key) != Some(&record) {
+                    self.tunnels.recheck(&record.host);
                 }
                 self.records.insert(record.key.clone(), record);
             }
@@ -507,6 +530,7 @@ impl Engine {
                 self.iface_gen.values_mut().for_each(|g| *g = generation);
                 self.probe_after = now + SETTLE;
                 self.want_tailnet(now + SETTLE);
+                self.tunnels.woke(now);
                 // 睡眠期间的变化收不到通知，之前的记录和监听都不再可信。
                 if self.browsing {
                     self.start_browse(now);
@@ -529,6 +553,7 @@ impl Engine {
                 }
             }
             Event::WindowFocused => self.retry_access(now),
+            Event::Tunnel { event } => self.on_tunnel(event, now),
             Event::Tick => {}
         }
         self.settle(now);
@@ -569,6 +594,7 @@ impl Engine {
                 self.health.clear();
                 self.inflight.clear();
                 self.sessions.retain(|_, s| !matches!(s, Session::Failed { .. }));
+                self.tunnels.recheck_all();
                 self.want_tailnet(now);
             }
             Command::CopyKeyCommand => self.effects.push(Effect::Copy(handoff::KEY_COMMAND.into())),
@@ -626,13 +652,17 @@ impl Engine {
                 Ok(())
             })?,
             Command::Remove { device } => {
-                self.device(&device)?;
+                let pair = self.device(&device)?.tunnel.as_ref().map(|t| t.pair.clone());
                 let mut prefs = self.prefs.clone();
                 prefs.devices.retain(|d| d.id != device);
                 if prefs.default_device.as_deref() == Some(&device) {
                     prefs.default_device = prefs.devices.first().map(|d| d.id.clone());
                 }
                 self.commit(prefs)?;
+                self.forget_pairing(&device);
+                if let Some(pair) = pair {
+                    self.forget_pair(&pair, true);
+                }
                 self.forget(&device);
             }
             Command::ConfirmIdentity { device, host } => {
@@ -716,6 +746,7 @@ impl Engine {
                 };
                 self.effects.push(Effect::Show { page, device: device.or_else(|| self.default_device()) });
             }
+            Command::Tunnel { action } => self.run_tunnel(action, now)?,
             other => self.effects.push(Effect::App(other)),
         }
         Ok(Ack::Done)
@@ -904,6 +935,10 @@ impl Engine {
             self.iface_gen.insert(index, self.generation);
             self.health.retain(|p, _| p.ifindex != index);
             self.inflight.retain(|(p, _)| p.ifindex != index);
+            let kept = |i: &Iface| new.is_some_and(|n| n.usable() && n.link == i.link && i.addrs.is_subset(&n.addrs));
+            if old.is_some_and(|i| !kept(i)) {
+                self.tunnels.iface_lost(index);
+            }
             let was_active = old.is_some_and(|i| i.active);
             if new.is_some_and(Iface::usable) && !old.is_some_and(Iface::usable) {
                 self.discover_until = self.discover_until.max(now + DISCOVER);
@@ -1186,6 +1221,15 @@ impl Engine {
         }
         match choice.path {
             Some(path) => self.verify(key, request, path, tried, now),
+            // 直连不通而隧道通着，就经隧道打开。指定了线路时照用户说的，不绕路。
+            None if request.via == Via::Best
+                && (service != Service::Ssh || self.prefs.settings.terminal != Terminal::Copy)
+                && let Some((port, link)) = self.through_tunnel(device, service) =>
+            {
+                self.open_entry(&key.0, Some(service), port);
+                self.sessions.remove(&key);
+                self.finish(request.id, Ok(link));
+            }
             None => {
                 let reason = self.explain(device, service, choice.reason, &tried);
                 self.fail(&key, request, reason, tried.last().cloned(), now);
@@ -1466,7 +1510,9 @@ impl Engine {
         for r in self.records.values() {
             let taken = self.prefs.devices.iter().any(|d| d.knows_host(&r.host));
             let rejected = self.rejected.contains(&(device.id.clone(), r.host.clone()));
-            if base_name(&r.key.instance) != base || taken || rejected || self.is_self(&r.host, &r.addrs) {
+            // 有主机公钥或指纹的先自动核对，核对不出来才问用户。
+            let checking = self.unchecked(device, &r.host);
+            if base_name(&r.key.instance) != base || taken || rejected || checking || self.is_self(&r.host, &r.addrs) {
                 continue;
             }
             let Some(link) = link_of(r) else { continue };
@@ -1579,6 +1625,7 @@ impl Engine {
         }
         self.save_mismatched(now);
         self.settle_tailnet(now);
+        self.settle_hosts(now);
         self.sync_hosts();
         self.settle_verifying(now);
         self.settle_waiting(now);
@@ -1587,6 +1634,7 @@ impl Engine {
         self.settle_live(now);
         self.settle_plugs(now);
         self.remember_choices(now);
+        self.settle_tunnels(now);
         self.schedule_probes(now);
         self.settle_notices(now);
         while self.history.front().is_some_and(|(_, p)| p.at + CHART_SPAN + 5_000 < now) {
@@ -2091,6 +2139,8 @@ impl Engine {
             Cause::Failed(key) => {
                 matches!(self.sessions.get(key), Some(Session::Failed { .. } | Session::Live { failure: Some(_), .. }))
             }
+            Cause::Paired(id) => self.is_paired(id),
+            Cause::Port(id, port) => self.port_taken(id, *port),
             Cause::Identity(id) => self.prefs.device(id).is_some_and(|d| self.identity_problem(d, now).is_some()),
         }
     }
@@ -2413,8 +2463,11 @@ impl Engine {
             auto_open_needs_trust: device.auto_open && device.ssh_fingerprint.is_none(),
             routes,
             reason,
+            tunnel: self.tunnel_view(device, now),
+            pairing: self.pairing_view(&device.id),
             alias: self.prefs.alias(device),
-            config: device.clone(),
+            // 配对的细节界面用不到，不发过去。
+            config: Device { tunnel: None, ..device.clone() },
         }
     }
 
@@ -2424,7 +2477,8 @@ impl Engine {
         let policy = self.policy(device);
         self.identity_problem(device, now).is_none()
             && (self.paths(device, service).iter().any(|p| policy.allows(p.link))
-                || self.choice(device, service, policy, &[], now).reason == Reason::Identifying)
+                || self.choice(device, service, policy, &[], now).reason == Reason::Identifying
+                || self.through_tunnel(device, service).is_some())
     }
 
     /// 是否需要观察系统应用的会话。刚插线时也要看，用户可能已经自己打开了。

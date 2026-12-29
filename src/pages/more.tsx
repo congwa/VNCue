@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import { FingerprintDialog, RemoveDialog } from "@/components/dialogs";
 import { Group, Heading, Row, Screen } from "@/components/layout";
 import { RouteSelect } from "@/components/route-select";
+import { TunnelSettings } from "@/components/tunnel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -94,6 +95,7 @@ export function MorePage({ d, onRoutesOpen }: { d: DeviceView; onRoutesOpen: (op
           <TextRow icon="folder" title={t.share} value={v.share} placeholder={t.chooseOnOpen} error={field("share")} onChange={(share) => edit({ share })} />
           <TailnetRow value={v.tailnet} error={field("host")} onChange={(tailnet) => edit({ tailnet })} />
         </Group>
+        <TunnelSettings d={d} />
         <div className="flex-1" />
         <div className="flex min-h-[30px] items-center justify-end gap-2">
           {failed && (

@@ -78,6 +78,21 @@ export const shared = {
       "screen": "Screen Sharing",
       "ssh": "SSH"
     },
+    "tunnelProblems": {
+      "denied": "The pairing is no longer valid. Pair again",
+      "hostKey": "The other Mac’s host key has changed. Make sure it’s the same Mac, then pair again",
+      "loginOff": "Remote Login is off on both Macs. Turn it on for either one",
+      "version": "The VNCue versions aren’t compatible. Update both Macs"
+    },
+    "tunnelStates": {
+      "backoff": "Retrying Soon",
+      "blocked": "Needs Attention",
+      "connecting": "Connecting",
+      "off": "Off",
+      "switching": "Switching Routes",
+      "up": "Connected",
+      "waiting": "Waiting"
+    },
     "useNow": {
       "ethernet": "Use Ethernet Now",
       "other": "Use Other Network Now",
@@ -116,6 +131,8 @@ export const shared = {
       "sshTerminal": "SSH Terminal",
       "switchToWired": "Switch to Wired",
       "tryAgain": "Try Again",
+      "tunnel": "Tunnel",
+      "tunnelNothing": "Nothing Shared by the Other Mac",
       "verifyFingerprint": "Verify Fingerprint…",
       "waiting": "Waiting, Click to Cancel",
       "whichOne": "Choose Which Mac…",
@@ -199,6 +216,21 @@ export const shared = {
       "screen": "屏幕共享",
       "ssh": "SSH"
     },
+    "tunnelProblems": {
+      "denied": "配对已失效，请重新配对",
+      "hostKey": "对方的主机公钥和配对时不同。确认是同一台 Mac 后重新配对",
+      "loginOff": "两台都没有打开远程登录，在任意一台打开即可",
+      "version": "两台 Mac 上的 VNCue 版本不兼容，请都更新到最新版"
+    },
+    "tunnelStates": {
+      "backoff": "稍后重试",
+      "blocked": "要处理",
+      "connecting": "正在连接",
+      "off": "已关闭",
+      "switching": "正在换线路",
+      "up": "已连通",
+      "waiting": "等待连接"
+    },
     "useNow": {
       "ethernet": "现在用 有线网",
       "other": "现在用 其他网络",
@@ -237,6 +269,8 @@ export const shared = {
       "sshTerminal": "SSH 终端",
       "switchToWired": "改用有线",
       "tryAgain": "再试一次",
+      "tunnel": "隧道",
+      "tunnelNothing": "对方没有开放服务",
       "verifyFingerprint": "核对指纹…",
       "waiting": "正在等待，点此取消",
       "whichOne": "选是哪一台…",

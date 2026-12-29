@@ -75,11 +75,13 @@ pub fn copy(text: &str) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub enum Pane {
     LocalNetwork,
+    Sharing,
 }
 
 pub fn open_settings(pane: Pane) -> bool {
     let url = match pane {
         Pane::LocalNetwork => "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+        Pane::Sharing => "x-apple.systempreferences:com.apple.Sharing-Settings.extension",
     };
     NSURL::URLWithString(&NSString::from_str(url)).is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
 }
@@ -88,6 +90,18 @@ pub fn open_settings(pane: Pane) -> bool {
 pub fn open_https(url: &str) -> bool {
     url.starts_with("https://")
         && NSURL::URLWithString(&NSString::from_str(url)).is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
+}
+
+/// 在默认浏览器中打开隧道入口。只接受本机地址。
+pub fn open_entry(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:")
+        && NSURL::URLWithString(&NSString::from_str(url)).is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
+}
+
+/// 用终端运行自己写的脚本文件。
+pub fn open_script(file: &std::path::Path) -> bool {
+    file.extension().is_some_and(|e| e == "command")
+        && file.to_str().is_some_and(|f| NSWorkspace::sharedWorkspace().openURL(&NSURL::fileURLWithPath(&NSString::from_str(f))))
 }
 
 /// “减弱动态效果”是否打开。

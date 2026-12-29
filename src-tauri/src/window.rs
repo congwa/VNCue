@@ -362,6 +362,7 @@ impl Windows {
         async_runtime::spawn(async move {
             this.handle.stop().await;
             let _ = std::fs::remove_file(socket::path(&this.dir));
+            let _ = std::fs::remove_file(socket::tunnel_path(&this.dir));
             let restart = install && updater::finish(&this.app, relaunch);
             terminate::on_main_loop(move || {
                 let awaited = this.lock().awaited;

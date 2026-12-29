@@ -5,6 +5,7 @@ use crate::model::{DeviceId, Link, Millis, ProbeError, RoutePolicy, Service};
 use crate::prefs::{Device, DeviceIcon, Settings};
 use crate::select::Reason;
 use crate::text::Lang;
+use crate::tunnel::{TunnelProblem, TunnelState};
 use serde::{Deserialize, Serialize};
 
 /// 菜单栏图标的七种状态。
@@ -148,6 +149,129 @@ pub struct ServiceFailure {
     pub reason: FailReason,
 }
 
+/// 本机正在监听的一个端口。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPort {
+    pub port: u16,
+    pub program: String,
+}
+
+/// 本机打开的服务。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalServices {
+    pub login: bool,
+    pub screen: bool,
+    pub files: bool,
+    /// 当前用户的程序监听的端口。
+    pub ports: Vec<LocalPort>,
+}
+
+impl LocalServices {
+    pub fn on(&self, service: Service) -> bool {
+        match service {
+            Service::Screen => self.screen,
+            Service::Ssh => self.login,
+            Service::Files => self.files,
+        }
+    }
+}
+
+/// 对方开放的一项服务，以及在本机访问它的地址。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct OfferView {
+    pub id: String,
+    pub service: Option<Service>,
+    pub name: String,
+    pub address: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ShareView {
+    pub service: Service,
+    pub on: bool,
+    /// 系统里已经打开。
+    pub available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PortView {
+    pub port: u16,
+    pub program: String,
+    pub allowed: bool,
+    pub running: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelView {
+    pub auto: bool,
+    pub state: TunnelState,
+    pub problem: Option<TunnelProblem>,
+    /// 走哪条线路。由对方连过来时不知道。
+    pub link: Option<Link>,
+    /// 对方开放的服务。
+    pub offers: Vec<OfferView>,
+    /// 向对方开放的系统服务。
+    pub shared: Vec<ShareView>,
+    pub ports: Vec<PortView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum PairStep {
+    SigningIn,
+    /// 等用户在终端里登录。
+    Terminal,
+    Checking,
+    /// 对方没有 VNCue，等用户决定要不要装上。
+    AskInstall,
+    Installing,
+    Exchanging,
+    Verifying,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum PairError {
+    Unreachable,
+    /// 对方没有打开远程登录。
+    LoginOff,
+    /// 主机公钥和以前的不同。
+    HostKey,
+    SignIn,
+    TimedOut,
+    /// 对方没有用户登录到桌面。
+    NoDesktop,
+    /// 对方不是 Apple 芯片，或系统太旧。
+    Unsupported,
+    /// 这份 VNCue 不是安装包，没有可以复制的应用。
+    NotPackaged,
+    Install,
+    Incompatible,
+    /// 交换过信息，但隧道没有连通。
+    NotVerified,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PairingView {
+    pub step: PairStep,
+    pub error: Option<PairError>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +303,9 @@ pub struct DeviceView {
     pub changed_fingerprint: Option<String>,
     /// 开了自动打开，但还没核对指纹：只会提醒，不会自动打开。
     pub auto_open_needs_trust: bool,
+    /// 没有配对时为空。
+    pub tunnel: Option<TunnelView>,
+    pub pairing: Option<PairingView>,
     /// 屏幕共享的三条线路，供菜单和设备页使用。
     pub routes: Vec<RouteView>,
     pub reason: Reason,
