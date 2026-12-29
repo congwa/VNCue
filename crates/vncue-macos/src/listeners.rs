@@ -106,16 +106,22 @@ mod tests {
     #[test]
     fn system_ports_match_netstat() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let own = listener.local_addr().unwrap().port();
         let ports = listening_ports().unwrap();
-        assert!(ports.contains(&listener.local_addr().unwrap().port()));
+        assert!(ports.contains(&own));
         let out = Command::new("/usr/sbin/netstat").args(["-an", "-p", "tcp"]).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // 状态一栏后面有补齐的空格，按列比较。
+        let shown = |port: u16| {
+            text.lines()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>())
+                .any(|c| c.get(5) == Some(&"LISTEN") && c[3].rsplit_once('.').is_some_and(|(_, p)| p == port.to_string()))
+        };
+        // macOS 27 会向一部分程序隐藏其他进程的连接，这时输出为空。只要有输出，就必须认出自己的端口。
+        assert!(text.is_empty() || shown(own), "{text}");
         for s in Service::ALL {
             let port = s.default_port();
-            let shown = text
-                .lines()
-                .any(|l| l.ends_with("LISTEN") && l.split_whitespace().nth(3).is_some_and(|a| a.ends_with(&format!(".{port}"))));
-            assert_eq!(ports.contains(&port), shown, "{s:?}");
+            assert_eq!(ports.contains(&port), shown(port), "{s:?}");
         }
     }
 
