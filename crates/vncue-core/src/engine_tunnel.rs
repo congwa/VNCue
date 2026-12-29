@@ -1,0 +1,969 @@
+//! 隧道在引擎里的部分：为每个配对准备现状、执行状态机的结论，以及配对、开放的服务和入口端口。
+
+use super::*;
+use crate::prefs::{AllowedPort, Tunnel};
+use crate::tunnel::{Act, ConnId, DownReason, Machine, Now, TunnelProblem, TunnelState};
+use crate::tunnel_wire::{Card, Offer, Served, TUNNEL_PROTOCOL, check_offers, port_id, system_id};
+
+/// 交换信息后，隧道专用密钥要在这段时间内连通，否则撤销。
+const TRIAL_LIMIT: Millis = 120_000;
+
+/// 同时核对几台附近的 Mac，每台读不到时最多试几次。
+const MAX_FINDS: usize = 4;
+const FIND_TRIES: u8 = 3;
+const FIND_GAP: Millis = 5_000;
+
+/// 核对附近的一台 Mac 是不是失联的那台。
+#[derive(Default)]
+struct Find {
+    running: Option<Spot>,
+    fails: u8,
+    next: Millis,
+    /// 有结论了，或不再尝试。
+    done: bool,
+}
+
+/// 还没有连通过的配对，只在内存里。
+#[derive(Clone, Debug)]
+struct Trial {
+    /// 发起配对时选的设备。对方发起时为空，连通后再找或新建。
+    device: Option<DeviceId>,
+    tunnel: Tunnel,
+    name: String,
+    host: String,
+    until: Millis,
+}
+
+#[derive(Default)]
+pub(super) struct Tunnels {
+    machines: BTreeMap<String, Machine>,
+    trials: BTreeMap<String, Trial>,
+    next: ConnId,
+    offers: HashMap<String, Vec<Offer>>,
+    /// 已经告诉执行层的内容，没变就不重复。
+    served: HashMap<String, Vec<Served>>,
+    wanted: HashMap<String, Vec<String>>,
+    /// 正在监听的入口端口。
+    entries: HashMap<String, BTreeMap<String, u16>>,
+    pub(super) local: LocalServices,
+    pairing: HashMap<DeviceId, PairingView>,
+    /// 接口丢了地址或睡眠过，之前经过它的连接都不再可信。
+    epochs: HashMap<u32, u64>,
+    sleeps: u64,
+    /// 按设备和主机名记录。网络变化后重新核对。
+    finds: BTreeMap<(DeviceId, String), Find>,
+    finds_gen: u64,
+}
+
+impl Tunnels {
+    pub(super) fn woke(&mut self, now: Millis) {
+        self.sleeps += 1;
+        self.kick(now);
+    }
+
+    pub(super) fn kick(&mut self, now: Millis) {
+        self.machines.values_mut().for_each(|m| m.kick(now));
+    }
+
+    pub(super) fn iface_lost(&mut self, index: u32) {
+        *self.epochs.entry(index).or_default() += 1;
+    }
+
+    /// 这个主机名的广播有变化，之前的结论不再算数。
+    pub(super) fn recheck(&mut self, host: &str) {
+        self.finds.retain(|(_, h), _| h != host);
+    }
+
+    pub(super) fn recheck_all(&mut self) {
+        self.finds.clear();
+    }
+
+    fn epoch(&self, index: u32) -> u64 {
+        // 睡眠后所有接口都换代。
+        self.epochs.get(&index).copied().unwrap_or(0) + (self.sleeps << 32)
+    }
+
+    fn owner(&self, conn: ConnId) -> Option<String> {
+        self.machines.iter().find(|(_, m)| m.owns(conn)).map(|(pair, _)| pair.clone())
+    }
+}
+
+impl Engine {
+    pub fn machine(&self) -> &str {
+        &self.prefs.machine
+    }
+
+    /// 需要持续留意本机打开了哪些服务。
+    pub fn wants_local(&self) -> bool {
+        self.prefs.devices.iter().any(|d| d.tunnel.is_some()) || !self.tunnels.trials.is_empty() || !self.tunnels.pairing.is_empty()
+    }
+
+    /// 仍在使用的配对。其余留下的密钥和授权都可以清理。
+    pub fn pairs(&self) -> Vec<String> {
+        let saved = self.prefs.devices.iter().filter_map(|d| d.tunnel.as_ref()).map(|t| t.pair.clone());
+        saved.chain(self.tunnels.trials.keys().cloned()).collect()
+    }
+
+    fn device_of(&self, pair: &str) -> Option<&Device> {
+        self.prefs.devices.iter().find(|d| d.tunnel.as_ref().is_some_and(|t| t.pair == pair))
+    }
+
+    // ---- 输入 ----
+
+    pub(super) fn on_tunnel(&mut self, event: TunnelEvent, now: Millis) {
+        match event {
+            TunnelEvent::Local { local } => self.tunnels.local = local,
+            TunnelEvent::Incoming { conn, pair } => {
+                let expected = self.tunnels.trials.get(&pair).map(|t| &t.tunnel);
+                let expected = expected.or_else(|| self.device_of(&pair)?.tunnel.as_ref().filter(|t| t.auto));
+                match expected.map(|t| t.peer.clone()) {
+                    Some(peer) => {
+                        self.tunnels.machines.entry(pair.clone()).or_default().incoming(conn, now);
+                        self.effects.push(Effect::Tunnel(TunnelEffect::Accept { conn, pair, peer }));
+                    }
+                    None => self.effects.push(Effect::Tunnel(TunnelEffect::Close { conn, drain: false })),
+                }
+            }
+            TunnelEvent::Up { conn, host_key } => {
+                let Some(pair) = self.tunnels.owner(conn) else { return };
+                if self.tunnels.trials.contains_key(&pair) {
+                    self.adopt(&pair, now);
+                }
+                if let Some(m) = self.tunnels.machines.get_mut(&pair) {
+                    m.up(conn, now);
+                }
+                // 配对时对方还没有主机公钥的，补上。已经有的不改。
+                if let Some(key) = host_key {
+                    self.edit_tunnel(&pair, |t| {
+                        t.host_key.get_or_insert(key);
+                    });
+                }
+            }
+            TunnelEvent::Down { conn, reason } => {
+                if let Some(m) = self.tunnels.owner(conn).and_then(|p| self.tunnels.machines.get_mut(&p)) {
+                    m.down(conn, reason, now);
+                }
+            }
+            TunnelEvent::Offers { conn, offers } => {
+                if let Some(pair) = self.tunnels.owner(conn) {
+                    self.tunnels.offers.insert(pair, check_offers(offers));
+                }
+            }
+            TunnelEvent::Host { conn, host, name } => {
+                if let Some(pair) = self.tunnels.owner(conn) {
+                    self.on_host(&pair, &host, &name);
+                }
+            }
+            TunnelEvent::Checked { device, host, spot, same, fingerprint } => {
+                self.on_checked(&device, &host, &spot, same, fingerprint, now)
+            }
+            TunnelEvent::Entries { pair, ports } => {
+                let keep = ports.clone();
+                self.edit_tunnel(&pair, |t| t.entries.extend(keep));
+                if self.device_of(&pair).is_some() {
+                    self.tunnels.entries.insert(pair, ports);
+                }
+            }
+            TunnelEvent::Unpaired { pair } => {
+                if let Some(id) = self.device_of(&pair).map(|d| d.id.clone()) {
+                    let _ = self.unpair(&id, false);
+                }
+            }
+            TunnelEvent::PairStep { device, step } => {
+                if let Some(p) = self.tunnels.pairing.get_mut(&device).filter(|p| p.error.is_none()) {
+                    p.step = step;
+                }
+            }
+            TunnelEvent::PairFailed { device, error } => self.pair_failed(&device, error),
+            TunnelEvent::Trial { device, card } => self.on_trial(device, card, now),
+        }
+    }
+
+    fn on_trial(&mut self, device: Option<DeviceId>, card: Card, now: Millis) {
+        if let Some(id) = &device {
+            // 已经取消，或设备已经移除。
+            if self.prefs.device(id).is_none() || !self.tunnels.pairing.get(id).is_some_and(|p| p.error.is_none()) {
+                self.effects.push(Effect::Tunnel(TunnelEffect::Forget { pair: card.pair, tell: false }));
+                return;
+            }
+            self.tunnels.pairing.insert(id.clone(), PairingView { step: PairStep::Verifying, error: None });
+        }
+        let tunnel = Tunnel {
+            pair: card.pair.clone(),
+            peer: card.machine,
+            user: card.user,
+            port: card.port,
+            host_key: card.host_key,
+            ..Default::default()
+        };
+        let trial = Trial { device, tunnel, name: card.name, host: card.host, until: now + TRIAL_LIMIT };
+        self.tunnels.trials.insert(card.pair, trial);
+    }
+
+    /// 第一次连通，配对正式生效。
+    fn adopt(&mut self, pair: &str, _: Millis) {
+        let Some(trial) = self.tunnels.trials.remove(pair) else { return };
+        let mut prefs = self.prefs.clone();
+        let peer = trial.tunnel.peer.clone();
+        let known = |d: &Device| d.tunnel.as_ref().is_some_and(|t| t.peer == peer);
+        let id = trial.device.clone().or_else(|| prefs.devices.iter().find(|d| known(d)).map(|d| d.id.clone())).or_else(|| {
+            let mut same = prefs.devices.iter().filter(|d| d.knows_host(&trial.host));
+            same.next().map(|d| d.id.clone())
+        });
+        let id = id.unwrap_or_else(|| {
+            let device = Device {
+                name: trial.name.clone(),
+                icon: DeviceIcon::guess(&trial.name),
+                hosts: vec![trial.host.clone()],
+                ..Default::default()
+            };
+            push_device(&mut prefs, device)
+        });
+        // 同一台 Mac 只保留一个配对。
+        let mut old = vec![];
+        for d in &mut prefs.devices {
+            if (d.id == id || known(d))
+                && let Some(t) = d.tunnel.take()
+            {
+                old.push(t.pair);
+            }
+        }
+        if let Some(d) = prefs.device_mut(&id) {
+            d.tunnel = Some(trial.tunnel);
+        }
+        if self.commit(prefs).is_err() {
+            if let Some(id) = &trial.device {
+                self.pair_failed(id, PairError::Failed);
+            }
+            self.forget_pair(pair, true);
+            return;
+        }
+        for pair in old {
+            self.forget_pair(&pair, false);
+        }
+        if trial.device.is_some() {
+            self.tunnels.pairing.remove(&id);
+        } else {
+            let lang = self.facts.lang;
+            let notice = Notice {
+                id: format!("paired-{id}"),
+                title: lang.paired(&self.name(&id)),
+                button: lang.t(T::View).into(),
+                command: Command::OpenWindow { page: Page::Device, device: Some(id.clone()) },
+            };
+            self.notify(Cause::Paired(id), notice);
+        }
+    }
+
+    pub(super) fn is_paired(&self, id: &str) -> bool {
+        self.prefs.device(id).is_some_and(|d| d.tunnel.is_some())
+    }
+
+    fn pair_failed(&mut self, id: &str, error: PairError) {
+        if let Some(p) = self.tunnels.pairing.get_mut(id).filter(|p| p.error.is_none()) {
+            p.error = Some(error);
+        }
+    }
+
+    /// 改隧道自己的记录，不算用户编辑，不影响正在填写的表单。
+    pub(super) fn edit_tunnel(&mut self, pair: &str, change: impl FnOnce(&mut Tunnel)) {
+        let mut prefs = self.prefs.clone();
+        let tunnel = prefs.devices.iter_mut().filter_map(|d| d.tunnel.as_mut()).find(|t| t.pair == pair);
+        if let Some(t) = tunnel {
+            change(t);
+            // 没存上也不影响使用，下次变化时会再存。
+            let _ = self.commit(prefs);
+        }
+    }
+
+    // ---- 认出同一台 ----
+
+    /// 隧道连着时对方报来的主机名。身份已经由密钥确认，直接更新。
+    fn on_host(&mut self, pair: &str, host: &str, name: &str) {
+        let Ok(host) = handoff::check_host(host) else { return };
+        let Some(id) = self.device_of(pair).map(|d| d.id.clone()) else { return };
+        // 已经属于另一台设备的不抢。
+        let taken = self.prefs.devices.iter().any(|d| d.id != id && d.knows_host(&host));
+        if !is_local_name(&host) || host == self.local_host || taken {
+            return;
+        }
+        let mut prefs = self.prefs.clone();
+        if let Some(d) = prefs.device_mut(&id) {
+            d.hosts.retain(|h| !is_local_name(h));
+            d.hosts.insert(0, host);
+            d.instance = handoff::check_name(name).ok().or(d.instance.take());
+        }
+        // 不是用户的编辑，不改 rev。没存上时，下次连通会再收到。
+        let _ = self.commit(prefs);
+    }
+
+    /// 有了主机名，之前手动填的同一个地址就不再需要。它以后可能分给别的设备。
+    fn drop_known_addresses(&mut self, now: Millis) {
+        let mut prefs = self.prefs.clone();
+        for d in prefs.devices.iter_mut().filter(|d| d.tunnel.is_some() && d.hosts.len() > 1) {
+            let names: Vec<String> = d.hosts.iter().filter(|h| is_local_name(h)).cloned().collect();
+            let found = self.records.values().filter(|r| names.contains(&r.host)).flat_map(|r| &r.addrs);
+            let looked = names.iter().filter_map(|h| self.host_addrs.get(h)).flatten().map(|(_, a)| a);
+            let addrs: HashSet<IpAddr> = found.chain(looked).copied().collect();
+            d.hosts.retain(|h| h.parse::<IpAddr>().map_or(true, |ip| !addrs.contains(&ip)));
+        }
+        if prefs != self.prefs && now >= self.resave_at && self.commit(prefs).is_err() {
+            self.resave_at = now + RESAVE;
+        }
+    }
+
+    /// 原来的位置出现了别的机器。
+    fn replaced(&self, device: &Device) -> bool {
+        let machine = device.tunnel.as_ref().and_then(|t| self.tunnels.machines.get(&t.pair));
+        self.mismatched.contains_key(&device.id) || machine.and_then(Machine::problem) == Some(TunnelProblem::HostKey)
+    }
+
+    /// 按原来的主机名或地址找不到这台设备了。
+    fn is_lost(&self, device: &Device, now: Millis) -> bool {
+        let machine = device.tunnel.as_ref().and_then(|t| self.tunnels.machines.get(&t.pair));
+        if machine.is_some_and(|m| m.used().is_some()) || self.searching(now).is_some() {
+            return false;
+        }
+        let named = self.records.values().any(|r| device.knows_host(&r.host) && self.usable_iface(r.key.ifindex).is_some());
+        let paths = self.paths(device, Service::Ssh);
+        let present = device.hosts.iter().any(|h| match h.parse::<IpAddr>() {
+            // 地址总能解析，要看有没有回应。
+            Ok(ip) => paths.iter().any(|p| p.addr == ip && self.status(p) != Status::Down),
+            Err(_) => self.host_addrs.get(h).is_some_and(|a| !a.is_empty()),
+        });
+        self.replaced(device) || !(named || present)
+    }
+
+    /// 附近打开了远程登录、又不属于任何设备的 Mac，以及它们的地址，合适的在前。
+    fn strangers(&self, device: &Device) -> BTreeMap<String, Vec<(Spot, u16)>> {
+        let policy = self.policy(device);
+        let mut out: BTreeMap<String, Vec<(Spot, u16)>> = BTreeMap::new();
+        for r in self.records.values().filter(|r| r.key.service == Service::Ssh) {
+            let taken = self.prefs.devices.iter().any(|d| d.knows_host(&r.host));
+            let rejected = self.rejected.contains(&(device.id.clone(), r.host.clone()));
+            let iface = self.usable_iface(r.key.ifindex).filter(|i| policy.allows(i.link));
+            let Some(iface) = iface.filter(|_| !taken && !rejected && !self.is_self(&r.host, &r.addrs)) else { continue };
+            let generation = self.iface_gen.get(&iface.index).copied().unwrap_or(0);
+            let port = device.tunnel.as_ref().map(|t| t.port).or(device.ssh_port).unwrap_or(r.port);
+            let spots = r.addrs.iter().map(|addr| (Spot { ifindex: iface.index, generation, addr: *addr }, port));
+            out.entry(r.host.clone()).or_default().extend(spots);
+        }
+        out.retain(|_, spots| !spots.is_empty());
+        let tier = |s: &Spot| self.ifaces.get(&s.ifindex).map(|i| i.link.tier());
+        for spots in out.values_mut() {
+            spots.sort_by_key(|(s, _)| (tier(s), is_link_local_v6(&s.addr), s.addr.is_ipv6()));
+        }
+        out
+    }
+
+    /// 这台附近的 Mac 马上会有核对结果，先不问用户。
+    pub(super) fn unchecked(&self, device: &Device, host: &str) -> bool {
+        let find = self.tunnels.finds.get(&(device.id.clone(), host.to_owned()));
+        proof(device).is_some() && find.is_none_or(|f| f.fails == 0 && !f.done) && self.strangers(device).contains_key(host)
+    }
+
+    /// 有可靠依据的设备失联后，逐台核对附近的 Mac。
+    pub(super) fn settle_hosts(&mut self, now: Millis) {
+        self.drop_known_addresses(now);
+        if self.tunnels.finds_gen != self.generation {
+            self.tunnels.finds_gen = self.generation;
+            self.tunnels.finds.clear();
+        }
+        let mut wanted = vec![];
+        for d in self.prefs.devices.iter().filter(|d| self.is_lost(d, now)) {
+            let Some(proof) = proof(d) else { continue };
+            wanted.extend(self.strangers(d).into_iter().map(|(host, spots)| (d.id.clone(), host, spots, proof.clone())));
+        }
+        let mut running = self.tunnels.finds.values().filter(|f| f.running.is_some()).count();
+        for (device, host, spots, proof) in wanted {
+            let find = self.tunnels.finds.entry((device.clone(), host.clone())).or_default();
+            if find.done || find.running.is_some() || running >= MAX_FINDS {
+                continue;
+            }
+            if now < find.next {
+                let at = find.next;
+                self.arm(at);
+                continue;
+            }
+            // 上一个地址读不到时换一个。
+            let (spot, port) = spots[usize::from(find.fails) % spots.len()].clone();
+            find.running = Some(spot.clone());
+            running += 1;
+            self.effects.push(Effect::Tunnel(TunnelEffect::Find { device, host, spot, port, proof }));
+        }
+    }
+
+    fn on_checked(&mut self, id: &str, host: &str, spot: &Spot, same: Option<bool>, fingerprint: Option<String>, now: Millis) {
+        let key = (id.to_owned(), host.to_owned());
+        let Some(find) = self.tunnels.finds.get_mut(&key).filter(|f| f.running.as_ref() == Some(spot)) else { return };
+        find.running = None;
+        match same {
+            Some(false) => find.done = true,
+            None => {
+                find.fails += 1;
+                find.done = find.fails >= FIND_TRIES;
+                find.next = now + FIND_GAP * Millis::from(find.fails).pow(2);
+            }
+            Some(true) => {
+                self.tunnels.finds.remove(&key);
+                self.found_again(id, host, spot, fingerprint, now);
+            }
+        }
+    }
+
+    /// 主机密钥与配对时的相同，就是原来那台。
+    fn found_again(&mut self, id: &str, host: &str, spot: &Spot, fingerprint: Option<String>, now: Millis) {
+        let Some(device) = self.prefs.device(id).cloned() else { return };
+        // 核对期间可能已经连上，或这个地址换了机器。
+        let current = self.strangers(&device).get(host).is_some_and(|spots| spots.iter().any(|(s, _)| s == spot));
+        if !current || !self.is_lost(&device, now) {
+            return;
+        }
+        let Ok(host) = handoff::check_host(host) else { return };
+        let replaced = self.replaced(&device);
+        let instance = self.records.values().find(|r| r.host == host).map(|r| r.key.instance.clone());
+        let mut prefs = self.prefs.clone();
+        if let Some(d) = prefs.device_mut(&device.id) {
+            // 局域网地址会分给别的设备，失效后不留。用户填的域名和公网地址另有用处。
+            d.hosts.retain(|h| !replaced && !is_local_name(h) && !is_lan_address(h));
+            d.hosts.insert(0, host.clone());
+            d.instance = instance.or(d.instance.take());
+        }
+        if self.commit(prefs).is_err() {
+            // 没存上，过一会儿重新核对。
+            let find = Find { next: now + RESAVE, ..Default::default() };
+            self.tunnels.finds.insert((id.to_owned(), host), find);
+            return;
+        }
+        // 对不上的是另一台机器，不再与这台设备有关。
+        if fingerprint.is_some() && fingerprint == device.ssh_fingerprint {
+            self.mismatched.remove(&device.id);
+        }
+        self.sessions.retain(|(d, _), s| *d != device.id || !matches!(s, Session::Failed { .. }));
+        if let Some(m) = device.tunnel.as_ref().and_then(|t| self.tunnels.machines.get_mut(&t.pair))
+            && replaced
+        {
+            m.unblock(now);
+        }
+        self.tunnels.kick(now);
+    }
+
+    // ---- 操作 ----
+
+    pub(super) fn run_tunnel(&mut self, command: TunnelCommand, now: Millis) -> Result<(), CommandError> {
+        match command {
+            TunnelCommand::Pair { device } => self.start_pair(&device, now)?,
+            TunnelCommand::CancelPair { device } => {
+                self.tunnels.pairing.remove(&device);
+                self.effects.push(Effect::Tunnel(TunnelEffect::PairCancel { device: device.clone() }));
+                let trials: Vec<String> =
+                    self.tunnels.trials.iter().filter(|(_, t)| t.device.as_ref() == Some(&device)).map(|(p, _)| p.clone()).collect();
+                for pair in trials {
+                    self.tunnels.trials.remove(&pair);
+                    self.forget_pair(&pair, true);
+                }
+            }
+            TunnelCommand::InstallPeer { device } => {
+                if self.tunnels.pairing.get(&device).is_none_or(|p| p.step != PairStep::AskInstall || p.error.is_some()) {
+                    return Err(CommandError::NotAllowed);
+                }
+                self.tunnels.pairing.insert(device.clone(), PairingView { step: PairStep::Installing, error: None });
+                self.effects.push(Effect::Tunnel(TunnelEffect::PairInstall { device }));
+            }
+            TunnelCommand::Unpair { device } => self.unpair(&device, true)?,
+            TunnelCommand::Auto { device, on } => {
+                let pair = self.change_tunnel(&device, |t| t.auto = on)?;
+                if let Some(m) = self.tunnels.machines.get_mut(&pair) {
+                    m.unblock(now);
+                }
+            }
+            TunnelCommand::Retry { device } => {
+                let pair = self.change_tunnel(&device, |_| {})?;
+                if let Some(m) = self.tunnels.machines.get_mut(&pair) {
+                    m.unblock(now);
+                }
+            }
+            TunnelCommand::Share { device, service, on } => {
+                self.change_tunnel(&device, |t| {
+                    t.hidden.retain(|s| *s != service);
+                    if !on {
+                        t.hidden.push(service);
+                    }
+                })?;
+            }
+            TunnelCommand::Allow { device, port, program, on } => {
+                let program = handoff::check_name(&program)?;
+                if port == 0 {
+                    return Err(handoff::InvalidInput::Port.into());
+                }
+                self.change_tunnel(&device, |t| {
+                    t.allowed.retain(|a| a.port != port);
+                    if on {
+                        t.allowed.push(AllowedPort { port, program });
+                    }
+                })?;
+            }
+            TunnelCommand::Open { device, offer } => {
+                let (offer, port) = self.entry(&device, &offer)?;
+                self.open_entry(&device, offer.service, port);
+            }
+            TunnelCommand::Copy { device, offer } => {
+                let (_, port) = self.entry(&device, &offer)?;
+                self.effects.push(Effect::Copy(entry_address(port)));
+            }
+        }
+        Ok(())
+    }
+
+    fn change_tunnel(&mut self, id: &str, change: impl FnOnce(&mut Tunnel)) -> Result<String, CommandError> {
+        let mut prefs = self.prefs.clone();
+        let device = prefs.device_mut(id).ok_or(CommandError::UnknownDevice)?;
+        let tunnel = device.tunnel.as_mut().ok_or(CommandError::NotAllowed)?;
+        change(tunnel);
+        let pair = tunnel.pair.clone();
+        self.commit(prefs)?;
+        Ok(pair)
+    }
+
+    fn start_pair(&mut self, id: &str, now: Millis) -> Result<(), CommandError> {
+        let device = self.device(id)?.clone();
+        if self.tunnels.pairing.get(id).is_some_and(|p| p.error.is_none()) {
+            return Ok(());
+        }
+        let mut view = PairingView { step: PairStep::SigningIn, error: None };
+        let path = self.ssh_path(&device, now).or_else(|| {
+            let open = |p: &Path| self.policy(&device).allows(p.link) && self.status(p) != Status::Down;
+            self.paths(&device, Service::Ssh).into_iter().filter(open).min_by_key(|p| p.link.tier())
+        });
+        match path {
+            _ if self.identity_problem(&device, now).is_some() => view.error = Some(PairError::HostKey),
+            Some(path) => {
+                // 用户以前多半用主机名登录过，按它去核对已知的主机公钥。
+                let host = device.hosts.iter().find(|h| h.parse::<IpAddr>().is_err()).or(device.hosts.first()).cloned();
+                self.effects.push(Effect::Tunnel(TunnelEffect::Pair {
+                    device: id.to_owned(),
+                    host: host.unwrap_or_else(|| path.addr.to_string()),
+                    path,
+                    user: device.ssh_user.clone(),
+                    fingerprint: device.ssh_fingerprint.clone(),
+                }));
+            }
+            None => view.error = Some(if self.login_refused(&device) { PairError::LoginOff } else { PairError::Unreachable }),
+        }
+        self.tunnels.pairing.insert(id.to_owned(), view);
+        Ok(())
+    }
+
+    fn login_refused(&self, device: &Device) -> bool {
+        let refused = |p: &Path| self.health.get(p).and_then(|h| h.last_error) == Some(ProbeError::Refused);
+        self.paths(device, Service::Ssh).iter().any(refused)
+    }
+
+    fn unpair(&mut self, id: &str, tell: bool) -> Result<(), CommandError> {
+        let mut prefs = self.prefs.clone();
+        let device = prefs.device_mut(id).ok_or(CommandError::UnknownDevice)?;
+        let Some(tunnel) = device.tunnel.take() else { return Ok(()) };
+        self.commit(prefs)?;
+        self.forget_pair(&tunnel.pair, tell);
+        Ok(())
+    }
+
+    /// 关闭连接和入口，删除密钥和授权。`tell` 表示也通知对方。
+    pub(super) fn forget_pair(&mut self, pair: &str, tell: bool) {
+        self.tunnels.machines.remove(pair);
+        self.tunnels.offers.remove(pair);
+        self.tunnels.served.remove(pair);
+        self.tunnels.wanted.remove(pair);
+        self.tunnels.entries.remove(pair);
+        self.effects.push(Effect::Tunnel(TunnelEffect::Forget { pair: pair.to_owned(), tell }));
+    }
+
+    pub(super) fn forget_pairing(&mut self, id: &str) {
+        let _ = self.run_tunnel(TunnelCommand::CancelPair { device: id.to_owned() }, 0);
+    }
+
+    fn entry(&self, id: &str, offer: &str) -> Result<(Offer, u16), CommandError> {
+        let pair = &self.device(id)?.tunnel.as_ref().ok_or(CommandError::NotAllowed)?.pair;
+        let port = self.tunnels.entries.get(pair).and_then(|e| e.get(offer)).copied();
+        let offer = self.tunnels.offers.get(pair).and_then(|o| o.iter().find(|o| o.id == offer)).cloned();
+        offer.zip(port).ok_or(CommandError::NoAddress)
+    }
+
+    /// 用系统应用打开入口，与直连时用同样的用户名和共享文件夹。
+    pub(super) fn open_entry(&mut self, id: &str, service: Option<Service>, port: u16) {
+        let device = self.prefs.device(id);
+        let url = match service {
+            Some(s) => {
+                let path = Path { service: s, link: Link::Other, ifindex: 0, addr: std::net::Ipv4Addr::LOCALHOST.into(), port };
+                let user = device.and_then(|d| d.ssh_user.as_deref().or(d.tunnel.as_ref().map(|t| t.user.as_str())));
+                handoff::url(&path, user, device.and_then(|d| d.share.as_deref()))
+            }
+            None => Some(format!("http://{}", entry_address(port))),
+        };
+        if let Some(url) = url {
+            self.effects.push(Effect::Tunnel(TunnelEffect::Open { service, url }));
+        }
+    }
+
+    /// 直连不可用时，经隧道打开这项服务所用的端口和线路。
+    pub(super) fn through_tunnel(&self, device: &Device, service: Service) -> Option<(u16, Link)> {
+        let (_, port) = self.entry(&device.id, system_id(service)).ok()?;
+        let machine = self.tunnels.machines.get(&device.tunnel.as_ref()?.pair)?;
+        machine.used()?;
+        Some((port, machine.path().map_or(Link::Other, |p| p.link)))
+    }
+
+    // ---- 收尾 ----
+
+    fn ssh_path(&self, device: &Device, now: Millis) -> Option<Path> {
+        self.choice(device, Service::Ssh, self.policy(device), &[], now).path
+    }
+
+    pub(super) fn settle_tunnels(&mut self, now: Millis) {
+        let late: Vec<String> = self.tunnels.trials.iter().filter(|(_, t)| now >= t.until).map(|(p, _)| p.clone()).collect();
+        for pair in late {
+            if let Some(id) = self.tunnels.trials.remove(&pair).and_then(|t| t.device) {
+                self.pair_failed(&id, PairError::NotVerified);
+            }
+            self.forget_pair(&pair, false);
+        }
+        let mut all: Vec<(Option<Device>, Tunnel, Option<bool>)> =
+            self.prefs.devices.iter().filter_map(|d| Some((Some(d.clone()), d.tunnel.clone()?, None))).collect();
+        for t in self.tunnels.trials.values() {
+            let device = t.device.as_ref().and_then(|id| self.prefs.device(id)).cloned();
+            all.push((device, t.tunnel.clone(), Some(t.device.is_some())));
+        }
+        let trials: Vec<Millis> = self.tunnels.trials.values().map(|t| t.until).collect();
+        trials.into_iter().for_each(|at| self.arm(at));
+        for (device, tunnel, trial) in all {
+            self.settle_tunnel(device.as_ref(), &tunnel, trial, now);
+        }
+        self.settle_ports();
+    }
+
+    fn settle_tunnel(&mut self, device: Option<&Device>, tunnel: &Tunnel, trial: Option<bool>, now: Millis) {
+        let path = device
+            .filter(|d| self.identity_problem(d, now).is_none())
+            .and_then(|d| self.ssh_path(d, now))
+            .map(|p| (Path { port: tunnel.port, ..p.clone() }, self.tunnels.epoch(p.ifindex)));
+        let state = Now {
+            at: now,
+            on: tunnel.auto,
+            trial,
+            leads: self.prefs.machine < tunnel.peer,
+            login: self.tunnels.local.login,
+            known: tunnel.host_key.is_some(),
+            path,
+        };
+        let policy = device.map_or(RoutePolicy::Auto, |d| self.policy(d));
+        let ifaces = &self.ifaces;
+        let epochs: HashMap<u32, u64> = ifaces.keys().map(|i| (*i, self.tunnels.epoch(*i))).collect();
+        let alive = |p: &Path, epoch: u64| {
+            policy.allows(p.link)
+                && epochs.get(&p.ifindex) == Some(&epoch)
+                && ifaces.get(&p.ifindex).is_some_and(|i| i.usable() && i.link == p.link)
+        };
+        let next = &mut self.tunnels.next;
+        let machine = self.tunnels.machines.entry(tunnel.pair.clone()).or_default();
+        let (acts, wake) = machine.step(&state, alive, || {
+            *next += 1;
+            *next
+        });
+        let (used, problem) = (machine.used(), machine.problem());
+        if let Some(at) = wake {
+            self.arm(at);
+        }
+        for act in acts {
+            self.effects.push(Effect::Tunnel(match act {
+                Act::Dial { conn, path } => TunnelEffect::Dial { conn, path, tunnel: Box::new(tunnel.clone()) },
+                Act::Drop(conn) => TunnelEffect::Close { conn, drain: false },
+                Act::Retire(conn) => TunnelEffect::Close { conn, drain: true },
+                Act::Use(conn) => TunnelEffect::Use { pair: tunnel.pair.clone(), conn },
+            }));
+        }
+        if trial.is_some() {
+            // 配对时密钥就被拒绝，再等也不会好。
+            if let (Some(problem), Some(Trial { device: Some(id), .. })) = (problem, self.tunnels.trials.get(&tunnel.pair).cloned()) {
+                self.tunnels.trials.remove(&tunnel.pair);
+                self.pair_failed(&id, if problem == TunnelProblem::Version { PairError::Incompatible } else { PairError::NotVerified });
+                self.forget_pair(&tunnel.pair, false);
+            }
+            return;
+        }
+        self.sync_services(tunnel, used.is_some());
+    }
+
+    /// 自己开放什么、为对方的服务监听哪些入口，变了才通知执行层。
+    fn sync_services(&mut self, tunnel: &Tunnel, up: bool) {
+        let pair = &tunnel.pair;
+        if !up {
+            self.tunnels.offers.remove(pair);
+        }
+        let served = if up { self.serving(tunnel) } else { vec![] };
+        if self.tunnels.served.get(pair).map_or(up, |s| *s != served) {
+            self.tunnels.served.insert(pair.clone(), served.clone());
+            self.effects.push(Effect::Tunnel(TunnelEffect::Serve { pair: pair.clone(), served }));
+        }
+        if !up {
+            self.tunnels.served.remove(pair);
+        }
+        let wanted: Vec<String> = self.tunnels.offers.get(pair).into_iter().flatten().map(|o| o.id.clone()).collect();
+        if self.tunnels.wanted.get(pair).map_or(!wanted.is_empty(), |w| *w != wanted) {
+            let ports = wanted.iter().map(|id| (id.clone(), tunnel.entries.get(id).copied())).collect();
+            self.tunnels.entries.entry(pair.clone()).or_default().retain(|id, _| wanted.contains(id));
+            self.tunnels.wanted.insert(pair.clone(), wanted);
+            self.effects.push(Effect::Tunnel(TunnelEffect::Listen { pair: pair.clone(), ports }));
+        }
+    }
+
+    fn serving(&self, tunnel: &Tunnel) -> Vec<Served> {
+        let local = &self.tunnels.local;
+        let system = Service::ALL.into_iter().filter(|s| local.on(*s) && !tunnel.hidden.contains(s)).map(|s| Served {
+            offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
+            port: s.default_port(),
+        });
+        let ports = tunnel.allowed.iter().filter(|a| local.ports.iter().any(|p| p.port == a.port && p.program == a.program)).map(|a| {
+            Served { offer: Offer { id: port_id(a.port), service: None, name: format!("{} {}", a.program, a.port) }, port: a.port }
+        });
+        system.chain(ports).collect()
+    }
+
+    /// 允许过的端口被别的程序占用了。
+    pub(super) fn port_taken(&self, id: &str, port: u16) -> bool {
+        let Some(tunnel) = self.prefs.device(id).and_then(|d| d.tunnel.as_ref()) else { return false };
+        let mut now = self.tunnels.local.ports.iter().filter(|p| p.port == port).peekable();
+        tunnel.allowed.iter().any(|a| a.port == port && now.peek().is_some() && !now.any(|p| p.program == a.program))
+    }
+
+    fn settle_ports(&mut self) {
+        let mut taken = vec![];
+        for d in &self.prefs.devices {
+            for a in d.tunnel.iter().flat_map(|t| &t.allowed) {
+                let notice = format!("port-{}-{}", d.id, a.port);
+                if self.port_taken(&d.id, a.port) && !self.posted.contains_key(&notice) {
+                    taken.push((notice, d.id.clone(), a.port));
+                }
+            }
+        }
+        for (notice, id, port) in taken {
+            let lang = self.facts.lang;
+            let command = Command::OpenWindow { page: Page::Device, device: Some(id.clone()) };
+            let notice = Notice { id: notice, title: lang.port_taken(port), button: lang.t(T::View).into(), command };
+            self.notify(Cause::Port(id, port), notice);
+        }
+    }
+
+    // ---- 快照 ----
+
+    pub(super) fn tunnel_view(&self, device: &Device, now: Millis) -> Option<TunnelView> {
+        let tunnel = device.tunnel.as_ref()?;
+        let machine = self.tunnels.machines.get(&tunnel.pair);
+        let mut state = machine.map_or(TunnelState::Waiting, |m| m.state(tunnel.auto, now));
+        let mut problem = machine.and_then(Machine::problem).filter(|_| state == TunnelState::Blocked);
+        if state == TunnelState::Waiting && !self.tunnels.local.login && self.login_refused(device) {
+            (state, problem) = (TunnelState::Blocked, Some(TunnelProblem::LoginOff));
+        }
+        let entries = self.tunnels.entries.get(&tunnel.pair);
+        let offers = self.tunnels.offers.get(&tunnel.pair).into_iter().flatten().map(|o| OfferView {
+            id: o.id.clone(),
+            service: o.service,
+            name: o.service.map_or_else(|| o.name.clone(), |s| self.facts.lang.service(s).into()),
+            address: entries.and_then(|e| e.get(&o.id)).map(|p| entry_address(*p)),
+        });
+        let mut ports: Vec<PortView> = self
+            .tunnels
+            .local
+            .ports
+            .iter()
+            .map(|p| PortView {
+                port: p.port,
+                program: p.program.clone(),
+                allowed: tunnel.allowed.contains(&AllowedPort { port: p.port, program: p.program.clone() }),
+                running: true,
+            })
+            .collect();
+        for a in &tunnel.allowed {
+            if !ports.iter().any(|p| p.port == a.port && p.program == a.program) {
+                ports.push(PortView { port: a.port, program: a.program.clone(), allowed: true, running: false });
+            }
+        }
+        ports.sort_by(|a, b| (a.port, &a.program).cmp(&(b.port, &b.program)));
+        let shared = Service::ALL.into_iter().map(|s| ShareView {
+            service: s,
+            on: !tunnel.hidden.contains(&s),
+            available: self.tunnels.local.on(s),
+        });
+        Some(TunnelView {
+            auto: tunnel.auto,
+            state,
+            problem,
+            link: machine.and_then(Machine::path).map(|p| p.link),
+            offers: offers.collect(),
+            shared: shared.collect(),
+            ports,
+        })
+    }
+
+    pub(super) fn pairing_view(&self, id: &str) -> Option<PairingView> {
+        self.tunnels.pairing.get(id).cloned()
+    }
+}
+
+fn proof(device: &Device) -> Option<Proof> {
+    let key = device.tunnel.as_ref().and_then(|t| t.host_key.clone()).map(Proof::Key);
+    key.or_else(|| device.ssh_fingerprint.clone().map(Proof::Fingerprint))
+}
+
+fn is_local_name(host: &str) -> bool {
+    host.ends_with(".local")
+}
+
+fn is_lan_address(host: &str) -> bool {
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => false,
+    }
+}
+
+pub fn entry_address(port: u16) -> String {
+    format!("127.0.0.1:{port}")
+}
+
+/// 对方的协议版本能不能一起用。
+pub fn compatible(protocol: u32) -> bool {
+    protocol == TUNNEL_PROTOCOL
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
+pub enum TunnelEvent {
+    /// 本机打开的服务。
+    Local {
+        local: LocalServices,
+    },
+    /// 对方连过来，还没有打招呼。
+    Incoming {
+        conn: ConnId,
+        pair: String,
+    },
+    /// 双方打过招呼，标识和版本都对。
+    Up {
+        conn: ConnId,
+        host_key: Option<String>,
+    },
+    Down {
+        conn: ConnId,
+        reason: DownReason,
+    },
+    Offers {
+        conn: ConnId,
+        offers: Vec<Offer>,
+    },
+    /// 对方现在的主机名和电脑名称。
+    Host {
+        conn: ConnId,
+        host: String,
+        name: String,
+    },
+    /// 附近一台 Mac 的核对结果。`same` 为空表示没读到。
+    Checked {
+        device: DeviceId,
+        host: String,
+        spot: Spot,
+        same: Option<bool>,
+        fingerprint: Option<String>,
+    },
+    /// 入口已经在这些端口上监听。
+    Entries {
+        pair: String,
+        ports: BTreeMap<String, u16>,
+    },
+    Unpaired {
+        pair: String,
+    },
+    PairStep {
+        device: DeviceId,
+        step: PairStep,
+    },
+    PairFailed {
+        device: DeviceId,
+        error: PairError,
+    },
+    /// 双方已经交换信息，等隧道密钥连通。对方发起时 `device` 为空。
+    Trial {
+        device: Option<DeviceId>,
+        card: Card,
+    },
+}
+
+/// 认出一台 Mac 的依据。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// 配对时的主机公钥。
+    Key(String),
+    /// 用户核对过的指纹。
+    Fingerprint(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TunnelEffect {
+    Dial {
+        conn: ConnId,
+        path: Path,
+        tunnel: Box<Tunnel>,
+    },
+    /// 接受对方的连接，并核对设备标识。
+    Accept {
+        conn: ConnId,
+        pair: String,
+        peer: String,
+    },
+    Close {
+        conn: ConnId,
+        drain: bool,
+    },
+    Use {
+        pair: String,
+        conn: Option<ConnId>,
+    },
+    Serve {
+        pair: String,
+        served: Vec<Served>,
+    },
+    /// 只为这些服务监听入口，附上次用的端口。
+    Listen {
+        pair: String,
+        ports: Vec<(String, Option<u16>)>,
+    },
+    Forget {
+        pair: String,
+        tell: bool,
+    },
+    /// 核对这个地址是不是原来那台，不登录。
+    Find {
+        device: DeviceId,
+        host: String,
+        spot: Spot,
+        port: u16,
+        proof: Proof,
+    },
+    Pair {
+        device: DeviceId,
+        path: Path,
+        host: String,
+        user: Option<String>,
+        fingerprint: Option<String>,
+    },
+    PairInstall {
+        device: DeviceId,
+    },
+    PairCancel {
+        device: DeviceId,
+    },
+    /// 经入口打开。
+    Open {
+        service: Option<Service>,
+        url: String,
+    },
+}

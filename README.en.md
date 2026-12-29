@@ -18,11 +18,12 @@
 - Uses a direct cable first when one is plugged in, and Wi-Fi when it isn't. Tailscale is also supported.
 - Opens Screen Sharing, an SSH terminal and shared folders from one menu.
 - Saves several Macs.
+- With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself.
 - Shows the reason and what to do when a connection fails.
 
 Measured average network latency: 46 ms over Wi-Fi, 0.5 ms over a direct cable. Same two Macs, 8 pings per route. Results depend on your network.
 
-The other Mac doesn't need VNCue, only its sharing switches turned on. VNCue uses the built-in Screen Sharing, Terminal and Finder. No account is required, no data is uploaded, and system apps handle passwords.
+To open Screen Sharing, a terminal or shared folders, the other Mac doesn't need VNCue, only its sharing switches turned on. VNCue uses the built-in Screen Sharing, Terminal and Finder. No account is required, no data is uploaded, and system apps handle passwords.
 
 ## Install
 

@@ -4,6 +4,7 @@ mod app_menu;
 mod cli_install;
 mod commands;
 mod glyph;
+mod pairing;
 mod runtime;
 #[cfg(feature = "selftest")]
 mod selftest;
@@ -12,6 +13,7 @@ mod socket;
 mod store;
 mod terminate;
 mod tray;
+mod tunnel;
 mod updater;
 mod window;
 
@@ -80,7 +82,11 @@ fn main() {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let app = app.handle().clone();
             let dir = data_dir(&app)?;
-            let (store, prefs) = store::Store::open(dir.clone())?;
+            let (store, mut prefs) = store::Store::open(dir.clone())?;
+            if prefs.machine.is_empty() {
+                prefs.machine = pairing::random_id();
+                store.save(&prefs);
+            }
             app_menu::install(&app, runtime::language(&prefs.settings))?;
             let windows = window::Windows::new(&app, handle.clone(), dir.clone());
             app.manage(windows.clone());
@@ -89,10 +95,16 @@ fn main() {
             terminate::on_signal(move || leaving.quit());
             let tray = tray::Tray::new(&app, handle.clone())?;
             observe_power(&handle, &tray);
-            let parts = runtime::Parts { app, handle: handle.clone(), store, prefs, tray, windows };
+            let parts = runtime::Parts { app, handle: handle.clone(), dir: dir.clone(), store, prefs, tray, windows };
             #[cfg(feature = "selftest")]
             selftest::start(&parts);
             async_runtime::spawn(runtime::run(parts, receiver));
+            let (agents, tunnel_path) = (handle.clone(), socket::tunnel_path(&dir));
+            async_runtime::spawn(async move {
+                if let Err(error) = socket::serve_tunnels(tunnel_path, agents).await {
+                    tracing::warn!(%error, "隧道入口不可用");
+                }
+            });
             async_runtime::spawn(async move {
                 if let Err(error) = socket::serve(socket::path(&dir), handle).await {
                     tracing::warn!(%error, "命令行入口不可用");

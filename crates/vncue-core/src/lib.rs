@@ -15,6 +15,8 @@ pub mod prefs;
 pub mod report;
 pub mod select;
 pub mod text;
+pub mod tunnel;
+pub mod tunnel_wire;
 pub mod view;
 
 #[cfg(test)]

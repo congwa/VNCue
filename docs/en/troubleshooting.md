@@ -43,6 +43,19 @@ All of these must be true: Open when plugged in is on for that Mac, its SSH fing
 
 If VNCue says the fingerprint couldn't be verified, check that Remote Login is on in the other Mac's Sharing settings. You can still click Open in the notification to connect yourself.
 
+## The tunnel does not connect
+
+| Message | What to do |
+|---|---|
+| Remote Login is off on both Macs | Turn it on for either one in System Settings › General › Sharing |
+| The pairing is no longer valid | The other Mac was unpaired or its authorization was removed. Click Pair Again |
+| The other Mac's host key has changed | It was reinstalled or replaced. Pair again only if you are sure it's the same Mac |
+| The VNCue versions aren't compatible | Update both Macs |
+| Signed in, but the tunnel didn't connect | Check that Remote Login allows this account and that only you can write to `~/.ssh` on the other Mac |
+| That account isn't logged in to the desktop | Log in to the desktop on the other Mac, then pair. VNCue runs in the desktop session |
+
+When you open SSH through the tunnel, Terminal asks about the fingerprint again, because the address is now `127.0.0.1`.
+
 ## The shortcut does nothing
 
 Another app may be using it. Choose a different one in Settings.

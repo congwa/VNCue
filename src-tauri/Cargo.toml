@@ -15,13 +15,14 @@ tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 vncue-core.workspace = true
+vncue-keys.workspace = true
 vncue-macos.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-tokio = { version = "1", features = ["io-util", "net", "rt", "signal", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "signal", "sync", "time", "macros"] }
 tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
 muda = "0.22"
 tauri-plugin-single-instance = "2.5"
@@ -34,6 +35,9 @@ objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-web-kit = { version = "0.3", optional = true }
+yamux = "0.13"
+tokio-util = { version = "0.7", features = ["compat", "io"] }
+futures-util = "0.3"
 
 [lints]
 workspace = true

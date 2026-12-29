@@ -1,4 +1,4 @@
-import type { CommandError, FailReason, InvalidInput, Lang, Link, Reason, RoutePolicy, Service } from "./contract";
+import type { CommandError, FailReason, InvalidInput, Lang, Link, PairError, PairStep, Reason, RoutePolicy, Service, TunnelProblem, TunnelState } from "./contract";
 import { shared } from "./shared";
 
 /** 菜单、通知和命令行也会用到的文案只写在 Rust 里，少一项这里就报错。 */
@@ -13,6 +13,8 @@ type Shared = Record<
     services: Record<Service, string>;
     reasons: Record<Reason, string>;
     failures: Record<Service, Record<FailReason, string>>;
+    tunnelStates: Record<TunnelState, string>;
+    tunnelProblems: Record<TunnelProblem, string>;
   }
 >;
 const common = shared satisfies Shared;
@@ -43,6 +45,30 @@ const zh = {
   isDefault: "默认设备",
   more: "更多",
   back: "返回",
+  // 隧道
+  pair: "配对…",
+  pairNote: "配对后两台可以互相访问对方的服务",
+  pairAgain: "重新配对",
+  pairing: "配对",
+  manage: "管理",
+  dismiss: "关闭",
+  gotIt: "知道了",
+  openSharing: "打开“共享”设置",
+  installPeerTitle: (name: string) => `在“${name}”上安装 VNCue？`,
+  installPeerNote: "对方还没有 VNCue。会复制到它的“应用程序”并启动。",
+  autoTunnel: "自动保持隧道",
+  sharedWithPeer: "向对方开放",
+  shareNamed: (name: string) => `向对方开放 ${name}`,
+  turnedOffHere: "这台 Mac 没有打开",
+  devServices: "开发服务。开放后，对方 Mac 上的所有用户都能访问",
+  noDevServices: "没有程序在监听端口",
+  notRunning: "没有运行",
+  openNamed: (name: string) => `打开 ${name}`,
+  copyNamed: (name: string) => `复制 ${name} 的地址`,
+  unpair: "解除配对…",
+  unpairConfirm: "解除",
+  unpairTitle: (name: string) => `解除与“${name}”的配对？`,
+  unpairNote: "隧道会断开，两边为它生成的密钥都会删除。你自己的 SSH 登录不受影响。",
   // 更多
   name: "名称",
   followDefault: "跟随默认",
@@ -359,6 +385,29 @@ const en: Texts = {
   updateRejected: (v) => `The update failed verification. Still using ${v}`,
   updateFailed: "Couldn’t reach the update service",
   manualDownload: "Download Manually",
+  pair: "Pair…",
+  pairNote: "Once paired, each Mac can reach the other’s services",
+  pairAgain: "Pair Again",
+  pairing: "Pairing",
+  manage: "Manage",
+  dismiss: "Dismiss",
+  gotIt: "OK",
+  openSharing: "Open Sharing Settings",
+  installPeerTitle: (name) => `Install VNCue on “${name}”?`,
+  installPeerNote: "The other Mac doesn’t have VNCue yet. It will be copied to its Applications folder and opened.",
+  autoTunnel: "Keep the tunnel connected",
+  sharedWithPeer: "Shared with the other Mac",
+  shareNamed: (name) => `Share ${name}`,
+  turnedOffHere: "Off on this Mac",
+  devServices: "Development services. When shared, every user on the other Mac can reach them",
+  noDevServices: "No programs are listening on a port",
+  notRunning: "Not running",
+  openNamed: (name) => `Open ${name}`,
+  copyNamed: (name) => `Copy the address of ${name}`,
+  unpair: "Unpair…",
+  unpairConfirm: "Unpair",
+  unpairTitle: (name) => `Unpair from “${name}”?`,
+  unpairNote: "The tunnel closes and the keys made for it are deleted on both Macs. Your own SSH access isn’t affected.",
   willInstallOnQuit: "Will be installed when you quit",
   licenses: "Licenses",
   loadFailed: "Couldn’t connect to VNCue",
@@ -376,6 +425,37 @@ export const continueOnText = (lang: Lang, link: Link) => common[lang].continueO
 export const serviceName = (lang: Lang, service: Service) => common[lang].services[service];
 export const reasonText = (lang: Lang, reason: Reason) => common[lang].reasons[reason];
 export const failureText = (lang: Lang, service: Service, reason: FailReason) => common[lang].failures[service][reason];
+
+export const tunnelStateText = (lang: Lang, state: TunnelState) => common[lang].tunnelStates[state];
+export const tunnelProblemText = (lang: Lang, problem: TunnelProblem) => common[lang].tunnelProblems[problem];
+
+const pairSteps: Record<PairStep, [string, string]> = {
+  signingIn: ["正在登录对方", "Signing in"],
+  terminal: ["在终端里登录对方，密码只输入一次", "Sign in to the other Mac in Terminal. You only need to do this once"],
+  checking: ["正在检查对方", "Checking the other Mac"],
+  askInstall: ["对方还没有 VNCue", "The other Mac doesn’t have VNCue yet"],
+  installing: ["正在安装到对方", "Installing on the other Mac"],
+  exchanging: ["正在交换公钥", "Exchanging public keys"],
+  verifying: ["正在确认隧道能连通", "Checking that the tunnel works"],
+};
+
+const pairErrors: Record<PairError, [string, string]> = {
+  unreachable: ["现在连不上对方", "Can’t reach the other Mac right now"],
+  loginOff: ["对方没有打开远程登录。请在对方打开，或到对方那台上发起配对", "Remote Login is off on the other Mac. Turn it on there, or start pairing from that Mac"],
+  hostKey: ["对方的主机公钥和以前的不同，已停止。先确认是不是同一台 Mac", "The other Mac’s host key has changed, so pairing stopped. Make sure it’s the same Mac"],
+  signIn: ["没有登录成功", "Couldn’t sign in"],
+  timedOut: ["等待超时", "Timed out"],
+  noDesktop: ["对方没有用这个账户登录到桌面", "That account isn’t logged in to the desktop on the other Mac"],
+  unsupported: ["对方需要 Apple 芯片和 macOS 14 或更新版本", "The other Mac needs Apple silicon and macOS 14 or later"],
+  notPackaged: ["对方没有 VNCue，请在对方安装后再试", "The other Mac doesn’t have VNCue. Install it there, then try again"],
+  install: ["没有装到对方", "Couldn’t install on the other Mac"],
+  incompatible: ["对方的 VNCue 版本不兼容，请都更新到最新版", "The VNCue versions aren’t compatible. Update both Macs"],
+  notVerified: ["登录成功，但隧道没有连通，已撤销", "Signed in, but the tunnel didn’t connect. Changes were undone"],
+  failed: ["配对没有成功", "Pairing failed"],
+};
+
+export const pairStepText = (lang: Lang, step: PairStep) => pairSteps[step][lang === "zh" ? 0 : 1];
+export const pairErrorText = (lang: Lang, error: PairError) => pairErrors[error][lang === "zh" ? 0 : 1];
 
 const invalid: Record<InvalidInput, [string, string]> = {
   name: ["换一个名称", "Try another name"],

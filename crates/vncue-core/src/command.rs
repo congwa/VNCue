@@ -47,6 +47,55 @@ pub enum Page {
     About,
 }
 
+/// 与隧道和配对有关的操作。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+pub enum TunnelCommand {
+    Pair {
+        device: DeviceId,
+    },
+    /// 取消进行中的配对，或收起失败的提示。
+    CancelPair {
+        device: DeviceId,
+    },
+    /// 同意把 VNCue 装到对方。
+    InstallPeer {
+        device: DeviceId,
+    },
+    Unpair {
+        device: DeviceId,
+    },
+    Auto {
+        device: DeviceId,
+        on: bool,
+    },
+    Retry {
+        device: DeviceId,
+    },
+    /// 是否向对方开放一项系统服务。
+    Share {
+        device: DeviceId,
+        service: Service,
+        on: bool,
+    },
+    /// 是否允许对方访问一个开发服务。
+    Allow {
+        device: DeviceId,
+        port: u16,
+        program: String,
+        on: bool,
+    },
+    Open {
+        device: DeviceId,
+        offer: String,
+    },
+    Copy {
+        device: DeviceId,
+        offer: String,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
@@ -139,7 +188,12 @@ pub enum Command {
     },
     OpenPrivacySettings,
     OpenLoginSettings,
+    /// 打开系统设置里的“共享”。
+    OpenSharingSettings,
     InstallCli,
+    Tunnel {
+        action: TunnelCommand,
+    },
     RefreshTailnet,
     CheckUpdate,
     DownloadUpdate,

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
+use vncue_core::engine::Proof;
 
 const LIMIT: Duration = Duration::from_secs(6);
 const ALIAS: &str = "vncue-check";
@@ -18,18 +19,42 @@ const ALIAS: &str = "vncue-check";
 pub async fn fingerprint(addr: IpAddr, ifindex: u32, port: u16) -> Option<String> {
     let host = scoped(addr, ifindex);
     let port = port.to_string();
+    let key = offered(&host, &port, "ed25519,ecdsa,rsa").await?;
+    if !holds_key(&host, &port, &key).await {
+        return None;
+    }
+    hash(&key).await
+}
+
+/// 这个地址的 sshd 是不是 `proof` 所指的那台，以及核实过的指纹。没读到时为空。
+pub async fn holds(addr: IpAddr, ifindex: u32, port: u16, proof: &Proof) -> (Option<bool>, Option<String>) {
+    let key = match proof {
+        Proof::Key(key) => key.as_str(),
+        Proof::Fingerprint(saved) => {
+            let found = fingerprint(addr, ifindex, port).await;
+            return (found.as_ref().map(|f| f == saved), found.filter(|f| f == saved));
+        }
+    };
+    let host = scoped(addr, ifindex);
+    let port = port.to_string();
+    match offered(&host, &port, "ed25519").await {
+        Some(found) if found != key => (Some(false), None),
+        // 公钥相同却没有通过，可能是中途断开，也可能是照抄的，都不算数。
+        Some(_) if holds_key(&host, &port, key).await => (Some(true), hash(key).await),
+        _ => (None, None),
+    }
+}
+
+/// 对方出示的公钥。
+async fn offered(host: &str, port: &str, kinds: &str) -> Option<String> {
     let scan = Command::new("/usr/bin/ssh-keyscan")
-        .args(["-T", "3", "-t", "ed25519,ecdsa,rsa", "-p", &port, &host])
+        .args(["-T", "3", "-t", kinds, "-p", port, host])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .output();
     let scan = timeout(LIMIT, scan).await.ok()?.ok()?;
-    let key = preferred_key(&String::from_utf8_lossy(&scan.stdout))?;
-    if !holds_key(&host, &port, &key).await {
-        return None;
-    }
-    hash(&key).await
+    preferred_key(&String::from_utf8_lossy(&scan.stdout))
 }
 
 /// 从扫描结果里取一把公钥，返回“类型 内容”两段。
@@ -49,7 +74,7 @@ fn preferred_key(text: &str) -> Option<String> {
 }
 
 /// IPv6 链路本地地址要写明接口，否则系统会走默认接口。
-fn scoped(addr: IpAddr, ifindex: u32) -> String {
+pub(crate) fn scoped(addr: IpAddr, ifindex: u32) -> String {
     if vncue_core::model::is_link_local_v6(&addr) && ifindex != 0 { format!("{addr}%{ifindex}") } else { addr.to_string() }
 }
 
@@ -172,7 +197,8 @@ mod tests {
         // 先占一个空闲端口再让给 sshd。
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut server = std::process::Command::new("/usr/sbin/sshd")
-            .args(["-D", "-f", "/dev/null", "-o", "ListenAddress=127.0.0.1", "-o", "PidFile=none", "-p", &port.to_string(), "-h"])
+            .args(["-D", "-f", "/dev/null", "-o", "ListenAddress=127.0.0.1", "-o", "PidFile=none", "-o", "PerSourcePenalties=no"])
+            .args(["-p", &port.to_string(), "-h"])
             .arg(dir.join("key"))
             .stderr(Stdio::null())
             .spawn()
@@ -186,12 +212,19 @@ mod tests {
         let right = holds_key("127.0.0.1", &port.to_string(), &key).await;
         let (other, wrong_key) = new_key("other");
         let wrong = holds_key("127.0.0.1", &port.to_string(), &wrong_key).await;
+        let local = "127.0.0.1".parse().unwrap();
+        let same = holds(local, 0, port, &Proof::Key(key)).await;
+        let by_print = holds(local, 0, port, &Proof::Fingerprint(same.1.clone().unwrap_or_default())).await;
+        let other_mac = holds(local, 0, port, &Proof::Key(wrong_key)).await;
         server.kill().unwrap();
         server.wait().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(other).unwrap();
         assert!(right, "真正持有私钥的服务要能通过");
         assert!(!wrong, "出示别的公钥不能通过");
+        assert!(same.0 == Some(true) && same.1.is_some());
+        assert_eq!(by_print, same);
+        assert_eq!(other_mac, (Some(false), None));
     }
 
     /// 没有私钥的服务：密钥交换之前就断开，把 ssh 的话写进断开理由或算法名里。
