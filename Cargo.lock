@@ -4359,7 +4359,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vncue-app"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "vncue-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -4400,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "vncue-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -4411,14 +4411,14 @@ dependencies = [
 
 [[package]]
 name = "vncue-keys"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "vncue-core",
 ]
 
 [[package]]
 name = "vncue-macos"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
