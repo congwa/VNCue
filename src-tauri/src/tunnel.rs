@@ -88,7 +88,8 @@ impl Drop for Entry {
 
 struct Pair {
     used: Option<ConnId>,
-    served: watch::Sender<Vec<Served>>,
+    /// 断开时为空。
+    served: watch::Sender<Option<Vec<Served>>>,
     entries: HashMap<String, Entry>,
     slots: Arc<Semaphore>,
 }
@@ -185,7 +186,7 @@ impl Tunnels {
                 let mut state = self.lock();
                 state.pairs.entry(pair.clone()).or_default().served.send_replace(served.clone());
                 for conn in state.conns.values().filter(|c| c.pair == pair) {
-                    let _ = conn.orders.send(Order::Services(served.clone()));
+                    let _ = conn.orders.send(Order::Services(served.clone().unwrap_or_default()));
                 }
             }
             TunnelEffect::Listen { pair, ports } => self.listen(pair, ports),
@@ -392,7 +393,7 @@ impl Tunnels {
             let mut state = self.lock();
             let Some(c) = state.conns.get_mut(&about.conn) else { return lost };
             c.opener = Some(opener);
-            state.pairs.entry(about.pair.clone()).or_default().served.borrow().clone()
+            state.pairs.entry(about.pair.clone()).or_default().served.borrow().clone().unwrap_or_default()
         };
         (self.0.send)(TunnelEvent::Up { conn: about.conn, host_key });
 
@@ -675,9 +676,11 @@ async fn serve(inner: Weak<Inner>, pair: &str, mut stream: Stream) {
     }) else {
         return;
     };
-    let find = |all: &[Served]| all.iter().find(|s| s.offer.id == id).map(|s| s.port);
+    let find = |all: &Option<Vec<Served>>| all.iter().flatten().find(|s| s.offer.id == id).map(|s| s.port);
     let Some(port) = find(&served.borrow_and_update()) else { return };
-    let withdrawn = async { while served.changed().await.is_ok() && find(&served.borrow_and_update()) == Some(port) {} };
+    // 断线时，文件由那条流自己结束，收到一半的留着接着传。
+    let stays = |all: &Option<Vec<Served>>| find(all) == Some(port) || id == DROP && all.is_none();
+    let withdrawn = async { while served.changed().await.is_ok() && stays(&served.borrow_and_update()) {} };
     if id == DROP {
         let Some(inbox) = inner.upgrade().map(|i| i.inbox.clone()) else { return };
         let _awake = Awake::new();

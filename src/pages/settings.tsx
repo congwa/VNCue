@@ -225,7 +225,7 @@ function Choice<V extends string | number>({ icon, title, value, options, onPick
   );
 }
 
-function Flag({ icon, title, name }: { icon: IconName; title: string; name: "iconAnimation" | "menuBarLatency" | "notifyChanges" }) {
+export function Flag({ icon, title, name }: { icon: IconName; title: string; name: "iconAnimation" | "menuBarLatency" | "notifyChanges" | "autoUpdate" }) {
   const s = useSnapshot();
   const t = useT();
   const { failed, change, retry } = useChange();

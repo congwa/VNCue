@@ -20,13 +20,14 @@ mod tunnel;
 mod updater;
 mod window;
 
+use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use std::path::PathBuf;
 use tauri::{ActivationPolicy, AppHandle, Manager, RunEvent, WindowEvent, async_runtime};
 use vncue_core::command::{Command, Source};
 use vncue_core::engine::Event;
 use vncue_macos::power::{self, Signal};
 
-/// 登录启动和命令行唤起时带上，不恢复窗口。
+/// 命令行唤起时带上，不打开窗口。
 const BACKGROUND: &str = "--background";
 
 fn data_dir(app: &AppHandle) -> tauri::Result<PathBuf> {
@@ -62,20 +63,20 @@ fn main() {
             commands::run,
             commands::report,
             commands::save_report,
-            commands::set_dirty,
-            commands::remember,
-            commands::close
+            commands::remember
         ])
         .on_menu_event(move |_, event| {
             // 菜单条目的标识就是要执行的操作，解析不了的一律忽略。
             if let Ok(command) = serde_json::from_str::<Command>(&event.id().0) {
+                let option = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option);
+                let command = if option { vncue_core::menu::alternate(command) } else { command };
                 menu_handle.command(Source::Menu, command);
             }
         })
         .on_window_event(|window, event| {
             let windows = window.state::<window::Windows>();
             match event {
-                WindowEvent::CloseRequested { api, .. } if windows.close_requested() => api.prevent_close(),
+                WindowEvent::CloseRequested { .. } => windows.closing(),
                 WindowEvent::Destroyed => windows.destroyed(),
                 WindowEvent::Focused(true) => windows.focused(),
                 _ => {}
@@ -101,7 +102,8 @@ fn main() {
             let parts = runtime::Parts { app, handle: handle.clone(), dir: dir.clone(), store, prefs, tray, windows };
             #[cfg(feature = "selftest")]
             selftest::start(&parts);
-            async_runtime::spawn(runtime::run(parts, receiver));
+            let quiet = std::env::args().any(|a| a == BACKGROUND);
+            async_runtime::spawn(runtime::run(parts, quiet, receiver));
             let (agents, tunnel_path) = (handle.clone(), socket::tunnel_path(&dir));
             async_runtime::spawn(async move {
                 if let Err(error) = socket::serve_tunnels(tunnel_path, agents).await {

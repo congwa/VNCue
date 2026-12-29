@@ -1,7 +1,7 @@
 //! 管理窗口的生命周期：未创建、创建中、已打开、关闭中。始终最多一个。
 
 use crate::runtime::Handle;
-use crate::terminate::{self, Answer};
+use crate::terminate;
 use crate::tray::on_main;
 use crate::{socket, updater};
 use objc2::MainThreadMarker;
@@ -38,7 +38,6 @@ struct State {
     instance: u64,
     target: Target,
     last: Target,
-    dirty: bool,
     reopen: bool,
     leaving: bool,
     /// 这次退出是为了安装更新并重新打开。
@@ -50,36 +49,14 @@ struct State {
     docked: bool,
 }
 
-#[derive(Debug, PartialEq)]
-enum Leave {
-    Already,
-    /// 有未保存的编辑，先问用户。
-    Ask,
-    Go,
-}
-
 impl State {
-    /// 要求退出。用户可能在询问时取消，所以每次都以最近一次的意图为准。
-    fn leave(&mut self, relaunch: bool) -> Leave {
+    /// 要求退出。返回真表示由这一次来收尾，已经在退出时返回假。
+    fn leave(&mut self, relaunch: bool) -> bool {
         if self.leaving {
-            return Leave::Already;
+            return false;
         }
-        self.relaunch = relaunch;
-        if self.dirty && self.phase == Phase::Open {
-            return Leave::Ask;
-        }
-        self.leaving = true;
-        Leave::Go
-    }
-
-    /// 系统要求退出。注销、重启和关机不因未保存的编辑而拦下。
-    fn terminate(&mut self, session_ending: bool) -> Leave {
-        if session_ending {
-            self.dirty = false;
-        }
-        let next = self.leave(false);
-        self.awaited = next != Leave::Ask;
-        next
+        (self.relaunch, self.leaving) = (relaunch, true);
+        true
     }
 
     /// 窗口要显示。返回真表示需要放进程序坞。
@@ -149,7 +126,6 @@ impl Windows {
             Phase::None => {
                 s.phase = Phase::Creating;
                 s.instance += 1;
-                s.dirty = false;
                 let (instance, theme) = (s.instance, s.theme);
                 drop(s);
                 let this = self.clone();
@@ -202,7 +178,6 @@ impl Windows {
             }
             let target = if s.phase == Phase::Open { s.last.clone() } else { s.target.clone() };
             s.phase = Phase::Open;
-            s.dirty = false;
             (s.instance, target)
         };
         let this = self.clone();
@@ -223,37 +198,13 @@ impl Windows {
         let _ = w.set_focus();
     }
 
-    pub fn set_dirty(&self, dirty: bool) {
-        self.lock().dirty = dirty;
-    }
-
     pub fn remember(&self, page: Page, device: Option<DeviceId>) {
         self.lock().last = (page, device);
     }
 
-    /// 返回真表示先不要关：有未保存的编辑，交给用户决定。
-    pub fn close_requested(&self) -> bool {
-        let mut s = self.lock();
-        if s.dirty && s.phase == Phase::Open {
-            drop(s);
-            self.handle.push(PushBody::AskClose { quit: false });
-            return true;
-        }
-        s.phase = Phase::Closing;
-        false
-    }
-
-    /// 用户已处理完未保存的编辑。
-    pub fn close(&self, quit: bool) {
-        self.set_dirty(false);
-        if quit {
-            let relaunch = self.lock().relaunch;
-            return self.leave(relaunch);
-        }
+    /// 窗口马上要关闭。
+    pub fn closing(&self) {
         self.lock().phase = Phase::Closing;
-        if let Some(w) = self.window() {
-            let _ = w.destroy();
-        }
     }
 
     /// 用户切回了管理窗口。
@@ -316,7 +267,7 @@ impl Windows {
         on_main(move || app.set_theme(theme));
     }
 
-    /// 退出应用。有未保存的编辑时先问用户。
+    /// 退出应用。
     pub fn quit(&self) {
         self.leave(false);
     }
@@ -326,34 +277,24 @@ impl Windows {
         self.leave(true);
     }
 
-    /// 系统要求退出，见 [`terminate`]。
-    pub fn terminate(&self, session_ending: bool) -> Answer {
-        let next = self.lock().terminate(session_ending);
-        match next {
-            Leave::Already => {}
-            Leave::Ask => {
-                self.ask();
-                return Answer::Cancel;
-            }
+    /// 系统要求退出，见 [`terminate`]。收尾后再答复。
+    pub fn terminate(&self, session_ending: bool) {
+        let go = {
+            let mut s = self.lock();
+            s.awaited = true;
+            s.leave(false)
+        };
+        if go {
             // 系统等不了安装更新，中途被结束会损坏应用。
-            Leave::Go => self.wind_down(false, !session_ending),
+            self.wind_down(false, !session_ending);
         }
-        Answer::Later
     }
 
     fn leave(&self, relaunch: bool) {
-        let next = self.lock().leave(relaunch);
-        match next {
-            Leave::Already => {}
-            Leave::Ask => self.ask(),
-            Leave::Go => self.wind_down(relaunch, true),
+        let go = self.lock().leave(relaunch);
+        if go {
+            self.wind_down(relaunch, true);
         }
-    }
-
-    fn ask(&self) {
-        self.handle.push(PushBody::AskClose { quit: true });
-        let this = self.clone();
-        on_main(move || this.focus());
     }
 
     /// 收尾后结束应用。
@@ -383,22 +324,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_canceled_relaunch_does_not_affect_the_next_quit() {
-        let mut s = State { phase: Phase::Open, dirty: true, ..Default::default() };
-        // 点了“重新打开”，询问是否保存时取消，之后正常退出。
-        assert_eq!((s.leave(true), s.relaunch), (Leave::Ask, true));
-        assert_eq!((s.leave(false), s.relaunch), (Leave::Ask, false));
-        s.dirty = false;
-        assert_eq!((s.leave(false), s.relaunch), (Leave::Go, false));
-        assert_eq!(s.leave(true), Leave::Already);
-        assert!(!s.relaunch, "已经在退出时不再改变");
-
-        // 处理完未保存的编辑后，按原来的意图继续。
-        let mut s = State { phase: Phase::Open, dirty: true, ..Default::default() };
-        s.leave(true);
-        s.dirty = false;
-        let relaunch = s.relaunch;
-        assert_eq!((s.leave(relaunch), s.relaunch), (Leave::Go, true));
+    fn leaving_happens_once() {
+        let mut s = State { phase: Phase::Open, ..Default::default() };
+        assert!(s.leave(true) && s.relaunch);
+        assert!(!s.leave(false) && s.relaunch, "已经在退出时不再改变");
     }
 
     #[test]
@@ -428,22 +357,5 @@ mod tests {
         // 已经打开的窗口不算失败。
         let mut s = State { phase: Phase::Open, instance: 3, ..Default::default() };
         assert!(!s.fail(3) && !s.idle(3));
-    }
-
-    #[test]
-    fn a_system_quit_asks_first_unless_the_session_is_ending() {
-        let editing = || State { phase: Phase::Open, dirty: true, ..Default::default() };
-        let mut s = editing();
-        assert_eq!((s.terminate(false), s.awaited, s.leaving), (Leave::Ask, false, false));
-        // 处理完编辑后由应用自己退出，系统已经不在等了。
-        s.dirty = false;
-        assert_eq!((s.leave(false), s.awaited), (Leave::Go, false));
-        // 已经在退出时又收到系统的请求，收尾完成后要答复。
-        assert_eq!((s.terminate(false), s.awaited), (Leave::Already, true));
-
-        let mut s = editing();
-        assert_eq!((s.terminate(true), s.awaited), (Leave::Go, true), "注销和关机不拦截");
-        let mut s = State::default();
-        assert_eq!((s.terminate(false), s.awaited), (Leave::Go, true));
     }
 }

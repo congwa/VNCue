@@ -72,7 +72,7 @@ fn tunneled() -> Sim {
     let mut s = plugged();
     let (pair, key) = ("0".repeat(32), format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}", "a".repeat(43)));
     let id = || MINI.0.to_string();
-    s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: id() } }).unwrap();
+    s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: id(), user: None } }).unwrap();
     let send = |s: &mut Sim, event| s.send(Event::Tunnel { event });
     let card = Card {
         protocol: 1,
@@ -88,14 +88,22 @@ fn tunneled() -> Sim {
     send(&mut s, TunnelEvent::Trial { device: Some(id()), card });
     let conn = 1;
     send(&mut s, TunnelEvent::Up { conn, host_key: None });
-    let port = |port, program: &str| LocalPort { port, program: program.into() };
-    let local = LocalServices { login: true, screen: false, files: true, ports: vec![port(3000, "node"), port(5432, "postgres")] };
+    let port = |port, program: &str, web: Option<&str>| LocalPort { port, program: program.into(), web: web.map(Into::into) };
+    let ports = vec![port(3000, "node", Some("next")), port(5432, "postgres", None)];
+    let local = LocalServices { login: true, screen: true, files: true, ports };
     send(&mut s, TunnelEvent::Local { local });
-    s.cmd(Command::Tunnel { action: TunnelCommand::Allow { device: id(), port: 3000, program: "node".into(), on: true } }).unwrap();
     let offer = |id: &str, service, name: &str| Offer { id: id.into(), service, name: name.into() };
-    let offers = vec![offer("ssh", Some(Service::Ssh), "SSH"), offer("port-8080", None, "java 8080"), offer("drop", None, "drop")];
+    let offers = vec![
+        offer("ssh", Some(Service::Ssh), "SSH"),
+        offer("port-5173", None, "vite 5173"),
+        offer("port-3000", None, "node 3000"),
+        offer("drop", None, "drop"),
+    ];
     send(&mut s, TunnelEvent::Offers { conn, offers });
-    send(&mut s, TunnelEvent::Entries { pair, ports: [("ssh".into(), 52001), ("port-8080".into(), 52002)].into() });
+    send(
+        &mut s,
+        TunnelEvent::Entries { pair, ports: [("ssh".into(), 52001), ("port-5173".into(), 52002), ("port-3000".into(), 52003)].into() },
+    );
     s
 }
 
@@ -193,13 +201,29 @@ fn scenes() -> Vec<(&'static str, Sim)> {
         }),
         ("pairing", {
             let mut s = plugged();
-            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into() } }).unwrap();
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into(), user: None } }).unwrap();
             s.send(Event::Tunnel { event: TunnelEvent::PairStep { device: MINI.0.into(), step: PairStep::AskInstall } });
+            s
+        }),
+        ("pairLogin", {
+            let mut s = plugged();
+            for addr in ["169.254.10.2", "192.0.2.24"] {
+                s.net.insert((ip(addr), 22), Outcome::Err(ProbeError::Refused));
+            }
+            s.cmd(Command::Refresh).unwrap();
+            s.run(5_000);
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into(), user: None } }).unwrap();
+            s
+        }),
+        ("pairUser", {
+            let mut s = plugged();
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into(), user: None } }).unwrap();
+            s.send(Event::Tunnel { event: TunnelEvent::PairFailed { device: MINI.0.into(), error: PairError::SignIn } });
             s
         }),
         ("pairFailed", {
             let mut s = plugged();
-            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into() } }).unwrap();
+            s.cmd(Command::Tunnel { action: TunnelCommand::Pair { device: MINI.0.into(), user: None } }).unwrap();
             s.send(Event::Tunnel { event: TunnelEvent::PairFailed { device: MINI.0.into(), error: PairError::NotVerified } });
             s
         }),

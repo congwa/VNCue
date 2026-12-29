@@ -4,8 +4,7 @@ use crate::command::{Command, Page, TunnelCommand, Via};
 use crate::model::{Link, RoutePolicy, Service};
 use crate::prefs::DeviceIcon;
 use crate::text::{Lang, T, format_ms};
-use crate::tunnel::TunnelState;
-use crate::view::{Access, DeviceView, Glyph, Primary, RouteState, Secondary, SessionView, Snapshot};
+use crate::view::{Access, DeviceView, Glyph, OfferView, Primary, RouteState, Secondary, SessionView, Snapshot, UpdateState};
 use serde::Serialize;
 
 /// 主菜单最多直接列出的设备数。超过时只列四台，另给全部列表。
@@ -181,43 +180,39 @@ fn routes_menu(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
     out
 }
 
-/// 隧道状态和对方开放的服务。没有配对时不显示。
-fn tunnel_item(lang: Lang, d: &DeviceView) -> Option<Item> {
-    let tunnel = d.tunnel.as_ref()?;
-    let id = &d.config.id;
-    let run = |action| Command::Tunnel { action };
-    let mut rows = vec![];
-    for offer in &tunnel.offers {
-        let symbol = match offer.service {
-            Some(Service::Screen) => "display",
-            Some(Service::Ssh) => "terminal",
-            Some(Service::Files) => "folder",
-            None => "network",
-        };
-        let item = Item::new(offer.name.clone(), symbol);
-        let Some(address) = &offer.address else {
-            rows.push(Entry::Item(item));
-            continue;
-        };
-        let open = TunnelCommand::Open { device: id.clone(), offer: offer.id.clone() };
-        let copy = TunnelCommand::Copy { device: id.clone(), offer: offer.id.clone() };
-        rows.push(Entry::Item(item.badge(Some(address.clone())).open(vec![
-            Entry::Item(Item::new(lang.t(T::Open), symbol).run(run(open))),
-            Entry::Item(Item::new(lang.t(T::CopyAddress), "doc.on.doc").run(run(copy))),
-        ])));
-    }
-    if rows.is_empty() {
-        let mut why = Item::new(lang.tunnel_state(tunnel.state), "point.3.connected.trianglepath.dotted");
-        if let Some(problem) = tunnel.problem {
-            why.label = lang.tunnel_problem(problem).into();
-            why.command = Some(show(Page::Device, Some(id)));
-        } else if tunnel.state == TunnelState::Up {
-            why.label = lang.t(T::TunnelNothing).into();
+/// 对方开放的开发服务，点了就打开。`owner` 为真时在右侧写明是哪一台。
+fn dev_rows(d: &DeviceView, owner: bool) -> Vec<Entry> {
+    let offers = d.tunnel.iter().flat_map(|t| &t.offers).filter(|o| o.service.is_none() && o.address.is_some());
+    let row = |o: &OfferView| {
+        let action = TunnelCommand::Open { device: d.config.id.clone(), offer: o.id.clone() };
+        let item = Item::new(o.name.clone(), "network").run(Command::Tunnel { action });
+        Entry::Item(item.badge(owner.then(|| d.label())))
+    };
+    offers.map(row).collect()
+}
+
+/// 隧道要用户处理时才出现。
+fn problem_item(lang: Lang, d: &DeviceView, owner: bool) -> Option<Entry> {
+    let problem = d.tunnel.as_ref()?.problem?;
+    let item = Item::new(lang.tunnel_problem(problem), "exclamationmark.triangle").run(show(Page::Device, Some(&d.config.id)));
+    Some(Entry::Item(item.badge(owner.then(|| d.label()))))
+}
+
+/// 按住 ⌥ 点开发服务时，改为复制地址。
+pub fn alternate(command: Command) -> Command {
+    match command {
+        Command::Tunnel { action: TunnelCommand::Open { device, offer } } => {
+            Command::Tunnel { action: TunnelCommand::Copy { device, offer } }
         }
-        rows.push(Entry::Item(why));
+        other => other,
     }
-    let state = lang.tunnel_state(tunnel.state).into();
-    Some(Item::new(lang.t(T::Tunnel), "point.3.connected.trianglepath.dotted").badge(Some(state)).open(rows))
+}
+
+/// 更新已经下载好，点一次就换上新版本。
+fn update_item(s: &Snapshot) -> Option<Entry> {
+    let UpdateState::Ready { version } = &s.facts.update else { return None };
+    let item = Item::new(s.facts.lang.update_to(version), "arrow.down.circle").run(Command::InstallUpdate { now: true });
+    Some(Entry::Item(item))
 }
 
 fn settings_item(lang: Lang) -> Entry {
@@ -261,13 +256,16 @@ pub fn build(s: &Snapshot) -> Vec<Entry> {
         let title = Entry::Title(Item { label: title.into(), ..Default::default() });
         let mut out = vec![title, Entry::Item(first)];
         out.extend(window_retry(s));
-        out.extend([Entry::Separator, settings_item(lang), quit_item(lang)]);
+        out.push(Entry::Separator);
+        out.extend(update_item(s));
+        out.extend([settings_item(lang), quit_item(lang)]);
         return out;
     }
     let mut out = match s.devices.as_slice() {
         [only] => single(s, only),
         many => list(s, many),
     };
+    out.extend(update_item(s));
     out.push(more_item(lang));
     if let Some(sending) = sending_item(s) {
         out.splice(0..0, [Entry::Item(sending), Entry::Separator]);
@@ -284,7 +282,7 @@ fn sending_item(s: &Snapshot) -> Option<Item> {
         rows.push(row(T::TryAgain, "arrow.clockwise", TunnelCommand::RetrySend));
     }
     rows.push(row(T::CancelSending, "xmark", TunnelCommand::CancelSend));
-    let badge = Some(format!("{}%", sending.percent));
+    let badge = Some(lang.progress(sending.percent, sending.queued));
     Some(Item::new(lang.sending_to(&sending.name, sending.failed), "arrow.up.circle").badge(badge).open(rows))
 }
 
@@ -301,7 +299,8 @@ fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
         Entry::Item(if usable { item.run(Command::Connect { device: id.clone(), service, via: Via::Best }) } else { item })
     };
     out.extend([Entry::Separator, service(T::SshTerminal, "terminal", Service::Ssh), service(T::SharedFolders, "folder", Service::Files)]);
-    out.extend(tunnel_item(lang, d).map(Entry::Item));
+    out.extend(dev_rows(d, false));
+    out.extend(problem_item(lang, d, false));
     out.push(Entry::Separator);
     let mut route = Item::new(lang.t(T::Route), "arrow.triangle.branch").open(routes_menu(s, d));
     if d.policy == RoutePolicy::WiredOnly {
@@ -341,18 +340,11 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
         Entry::Item(Item::new(lang.t(label), symbol).open(rows.collect()))
     };
     out.extend([Entry::Separator, service(T::SshTerminal, "terminal", Service::Ssh), service(T::SharedFolders, "folder", Service::Files)]);
-    let tunnels: Vec<Entry> = devices
-        .iter()
-        .filter_map(|d| {
-            let mut item = tunnel_item(lang, d)?;
-            item.label = d.label();
-            item.symbol = Some(icon_symbol(d.config.icon));
-            Some(Entry::Item(item))
-        })
-        .collect();
-    if !tunnels.is_empty() {
-        out.push(Entry::Item(Item::new(lang.t(T::Tunnel), "point.3.connected.trianglepath.dotted").open(tunnels)));
+    let dev: Vec<Entry> = devices.iter().flat_map(|d| dev_rows(d, true)).collect();
+    if !dev.is_empty() {
+        out.push(Entry::Item(Item::new(lang.t(T::DevServices), "network").open(dev)));
     }
+    out.extend(devices.iter().filter_map(|d| problem_item(lang, d, true)));
     out.push(Entry::Separator);
     out
 }

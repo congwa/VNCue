@@ -20,6 +20,8 @@ struct Sim {
     net: HashMap<(IpAddr, u16), Outcome>,
     pending: VecDeque<(Millis, Event)>,
     opened: Vec<String>,
+    /// 最近一次打开前要关掉连着哪些地址的窗口。
+    replaced: Vec<IpAddr>,
     notices: Vec<Notice>,
     finished: Vec<(u64, Result<Link, FailReason>)>,
     copied: Vec<String>,
@@ -79,6 +81,7 @@ impl Sim {
             net: HashMap::new(),
             pending: VecDeque::new(),
             opened: vec![],
+            replaced: vec![],
             notices: vec![],
             finished: vec![],
             copied: vec![],
@@ -137,8 +140,9 @@ impl Sim {
                     };
                     self.pending.push_back((self.now + delay, Event::Probed { path, generation, verify, outcome }));
                 }
-                Effect::Open { request, url, .. } => {
+                Effect::Open { request, url, replace, .. } => {
                     self.opened.push(url);
+                    self.replaced = replace;
                     self.pending.push_back((self.now + 50, Event::Opened { request, ok: self.open_ok }));
                 }
                 Effect::ScanFingerprint { device, spot, port } => {
@@ -382,9 +386,24 @@ fn state_live_on_wifi_offers_the_wire() {
     assert_eq!(s.labels()[0], "改用有线");
     assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线已接好", "改用有线")]);
     assert_eq!(s.opened.len(), 1, "由用户决定何时重连");
+    assert!(s.dev("d1").replaces);
     s.click("改用有线");
     s.run(300);
     assert_eq!(s.opened.last().unwrap(), "vnc://169.254.2.1");
+    assert!(s.replaced.contains(&ip("192.168.1.20")), "先关掉原来的窗口");
+}
+
+#[test]
+fn switching_to_wired_keeps_windows_of_other_macs() {
+    let mut s = one();
+    s.click("打开屏幕共享");
+    s.run(200);
+    s.plug();
+    s.wire(0);
+    let seen = ["192.168.1.20", "192.168.1.99"].map(|a| Seen { service: Service::Screen, remote: ip(a), port: 5900, ifindex: WIFI });
+    s.send(Event::Sessions { seen: seen.to_vec(), app_running: true });
+    s.run(3_000);
+    assert!(matches!(s.dev("d1").primary, Primary::SwitchToWired { .. }) && !s.dev("d1").replaces);
 }
 
 #[test]
@@ -509,21 +528,43 @@ fn denied_access_points_to_system_settings() {
 }
 
 #[test]
-fn adding_several_marks_one_as_default_and_hides_self() {
+fn one_click_adds_and_opens_the_screen() {
     let mut s = Sim::new(Prefs::default());
     s.ifaces(vec![wifi()]);
     s.cmd(Command::StartSearch).unwrap();
-    s.found("a.local", "Mac mini", WIFI, "192.168.1.20");
-    s.found("b.local", "书房 iMac", WIFI, "192.168.1.21");
-    s.found("macbook.local", "我的 MacBook", WIFI, "192.168.1.10");
+    for (host, name, addr) in [
+        ("a.local", "Mac mini", "192.168.1.20"),
+        ("b.local", "书房 iMac", "192.168.1.21"),
+        ("macbook.local", "我的 MacBook", "192.168.1.10"),
+    ] {
+        s.found(host, name, WIFI, addr);
+        s.reachable(addr, 2);
+    }
     let names: Vec<String> = s.snap().nearby.into_iter().map(|n| n.name).collect();
     assert_eq!(names, ["Mac mini", "书房 iMac"]);
-    s.cmd(Command::AddDevices { hosts: vec!["a.local".into(), "b.local".into()], default: Some("b.local".into()) }).unwrap();
+    s.cmd(Command::AddDevice { host: "a.local".into() }).unwrap();
+    s.run(5_000);
+    assert_eq!(s.opened.len(), 1);
     let snap = s.snap();
-    assert_eq!(snap.devices.len(), 2);
-    assert_eq!(snap.default_device.as_deref(), Some("d2"));
-    assert!(snap.nearby.is_empty());
-    assert!(snap.devices.iter().all(|d| !d.config.auto_open));
+    assert_eq!((snap.devices.len(), snap.default_device.as_deref(), snap.nearby.len()), (1, Some("d1"), 1));
+    assert!(!snap.devices[0].config.auto_open);
+    assert_eq!(s.cmd(Command::AddDevice { host: "gone.local".into() }), Err(CommandError::UnknownDevice));
+    // 默认设备不因为又添加了一台而改变。
+    s.cmd(Command::AddDevice { host: "b.local".into() }).unwrap();
+    assert_eq!(s.snap().default_device.as_deref(), Some("d1"));
+}
+
+#[test]
+fn the_first_mac_turns_on_launch_at_login_unless_the_user_decided() {
+    let add = |h: &str| Command::AddManual { host: h.into(), name: String::new() };
+    let mut s = Sim::new(Prefs::default());
+    s.cmd(add("a.local")).unwrap();
+    assert!(s.snap().settings.launch_at_login);
+    // 之后关掉，移除后再添加也不会自己打开。
+    s.cmd(Command::Change { change: SettingChange::LaunchAtLogin(false) }).unwrap();
+    s.cmd(Command::Remove { device: "d1".into() }).unwrap();
+    s.cmd(add("b.local")).unwrap();
+    assert!(!s.snap().settings.launch_at_login);
 }
 
 #[test]
@@ -533,6 +574,34 @@ fn manual_hosts_are_checked_and_not_duplicated() {
     assert_eq!(s.cmd(add("vnc://x")), Err(CommandError::Invalid { field: handoff::InvalidInput::Host }));
     s.cmd(add("mini.local")).unwrap();
     assert_eq!(s.cmd(add("Mini.local.")), Err(CommandError::AlreadyAdded));
+}
+
+#[test]
+fn a_tailscale_node_is_matched_only_when_it_is_certain() {
+    let node =
+        |id: &str, name: &str, mine| TailnetNode { id: id.into(), name: name.into(), address: "100.64.0.9".into(), online: true, mine };
+    let guess = |hosts: &[&str], nodes: Vec<TailnetNode>, off: bool| {
+        let mut p = Prefs::default();
+        for (i, h) in hosts.iter().enumerate() {
+            p.devices.push(Device {
+                id: format!("d{i}"),
+                name: "Mac".into(),
+                hosts: vec![(*h).into()],
+                tailnet_off: off,
+                ..Default::default()
+            });
+        }
+        let mut s = Sim::new(p);
+        s.send(Event::Tailnet { state: TailnetState::Running(nodes) });
+        s.snap().devices[0].auto.tailnet.clone()
+    };
+    let one = || vec![node("n1", "mac-mini", true), node("n2", "studio", true)];
+    assert_eq!(guess(&["Mac-mini.local"], one(), false).as_deref(), Some("mac-mini"));
+    assert_eq!(guess(&["Mac-mini.local"], one(), true), None, "用户选了不用");
+    assert_eq!(guess(&["192.168.1.5"], one(), false), None);
+    assert_eq!(guess(&["mac-mini.local"], vec![node("n1", "mac-mini", false)], false), None, "别人的节点");
+    assert_eq!(guess(&["mac-mini.local"], vec![node("n1", "mac-mini", true), node("n2", "mac-mini-1", true)], false), None, "两台同名");
+    assert_eq!(guess(&["mac-mini.local", "mac-mini.lan"], one(), false), None, "两台设备都对得上");
 }
 
 // ---- 多台设备 ----
@@ -765,13 +834,14 @@ fn tailscale_is_only_a_fallback_and_never_with_wired_only() {
             ssh_port: None,
             share: String::new(),
             tailnet: Some(Tailnet::Node { id: "n1".into(), name: "mini".into() }),
+            tailnet_off: false,
         },
     })
     .unwrap();
     s.reachable("100.64.0.9", 60);
     let tail = iface(TAIL, "utun4", Link::Tailscale, "100.64.0.1");
     s.ifaces(vec![wifi(), tail.clone()]);
-    let nodes = vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online: true }];
+    let nodes = vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online: true, mine: true }];
     s.send(Event::Tailnet { state: TailnetState::Running(nodes) });
     s.run(1_000);
     assert_eq!(s.dev("d1").link, Some(Link::Wifi));
@@ -919,6 +989,7 @@ fn stale_edits_report_the_conflict() {
         ssh_port: Some(2222),
         share: "公共".into(),
         tailnet: None,
+        tailnet_off: false,
     };
     s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
     let save = |rev| Command::SaveDevice { device: "d1".into(), base_rev: rev, draft: draft.clone() };
@@ -939,6 +1010,7 @@ fn saving_other_fields_keeps_the_default_chosen_meanwhile() {
         ssh_port: None,
         share: String::new(),
         tailnet: None,
+        tailnet_off: false,
     };
     // 打开默认设备的草稿后，在别处把另一台设为默认。
     s.cmd(Command::SetDefault { device: "d2".into() }).unwrap();
@@ -1221,7 +1293,7 @@ fn search_again_really_searches() {
 // ---- Tailscale 状态 ----
 
 fn nodes(online: bool) -> TailnetState {
-    TailnetState::Running(vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online }])
+    TailnetState::Running(vec![TailnetNode { id: "n1".into(), name: "mini".into(), address: "100.64.0.9".into(), online, mine: true }])
 }
 
 /// 在外面，只有 Tailscale 可用。

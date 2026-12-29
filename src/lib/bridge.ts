@@ -8,9 +8,7 @@ export interface Bridge {
   run(command: Command): Promise<void>;
   report(full: boolean): Promise<string>;
   saveReport(full: boolean): Promise<void>;
-  setDirty(dirty: boolean): Promise<void>;
   remember(page: Page, device: string | null): Promise<void>;
-  close(quit: boolean): Promise<void>;
 }
 
 const native: Bridge = {
@@ -19,9 +17,7 @@ const native: Bridge = {
   run: (command) => invoke("run", { command }),
   report: (full) => invoke("report", { full }),
   saveReport: (full) => invoke("save_report", { full }),
-  setDirty: (dirty) => invoke("set_dirty", { dirty }),
   remember: (page, device) => invoke("remember", { page, device }),
-  close: (quit) => invoke("close", { quit }),
 };
 
 let current = native;

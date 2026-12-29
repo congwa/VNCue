@@ -19,14 +19,6 @@ use tokio::signal::unix::{SignalKind, signal};
 /// 退出事件里说明原因的字段（`kAEQuitReason`）。只有注销、重启和关机时才有。
 const REASON: u32 = u32::from_be_bytes(*b"why?");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// 先不退出，由用户处理未保存的编辑。
-    Cancel,
-    /// 收尾后再退出，完成时调用 [`proceed`]。
-    Later,
-}
-
 thread_local! {
     /// 系统只在主线程询问。
     static WINDOWS: RefCell<Option<Windows>> = const { RefCell::new(None) };
@@ -37,7 +29,7 @@ pub fn install(windows: Windows) {
     let mtm = MainThreadMarker::new().expect("在主线程启动");
     WINDOWS.set(Some(windows));
     let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
-        return tracing::warn!("没有应用委托，系统退出时不会先询问");
+        return tracing::warn!("没有应用委托，系统退出时不会先收尾");
     };
     let object: &AnyObject = (*delegate).as_ref();
     let class = std::ptr::from_ref(object.class()).cast_mut();
@@ -48,7 +40,7 @@ pub fn install(windows: Windows) {
         class_addMethod(class, sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr())
     };
     if !added.as_bool() {
-        tracing::warn!("应用委托已经处理退出请求，系统退出时不会先询问");
+        tracing::warn!("应用委托已经处理退出请求，系统退出时不会先收尾");
     }
 }
 
@@ -61,16 +53,15 @@ pub fn on_signal(quit: impl Fn() + Send + 'static) {
                 quit();
             }
         })),
-        Err(error) => tracing::warn!(%error, "收到结束信号时不会先询问"),
+        Err(error) => tracing::warn!(%error, "收到结束信号时不会先收尾"),
     }
 }
 
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> NSApplicationTerminateReply {
     let Some(windows) = WINDOWS.with_borrow(Clone::clone) else { return NSApplicationTerminateReply::TerminateNow };
-    match windows.terminate(session_ending()) {
-        Answer::Cancel => NSApplicationTerminateReply::TerminateCancel,
-        Answer::Later => NSApplicationTerminateReply::TerminateLater,
-    }
+    // 收尾后再退出，完成时调用 [`proceed`]。
+    windows.terminate(session_ending());
+    NSApplicationTerminateReply::TerminateLater
 }
 
 /// 是不是因为注销、重启或关机而退出。
@@ -104,7 +95,6 @@ mod tests {
     fn a_termination_signal_asks_to_quit_every_time() {
         let (tx, rx) = mpsc::channel();
         on_signal(move || tx.send(()).expect("还在等"));
-        // 询问时可能取消，之后再收到信号仍要处理。
         for _ in 0..2 {
             assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
             rx.recv_timeout(Duration::from_secs(5)).expect("没有收到结束信号");

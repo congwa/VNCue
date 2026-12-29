@@ -11,8 +11,6 @@
     "allow-run",
     "allow-report",
     "allow-save-report",
-    "allow-set-dirty",
-    "allow-remember",
-    "allow-close"
+    "allow-remember"
   ]
 }

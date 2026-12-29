@@ -2,7 +2,10 @@
 
 use crate::handoff::{check_host, check_name, check_user};
 use crate::model::Service;
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 /// 主版本不同的两台不能建立隧道。
@@ -146,6 +149,13 @@ pub fn check_key(key: &str) -> Option<String> {
     ok.then(|| format!("{kind} {body}"))
 }
 
+/// 主机公钥的 `SHA256:` 指纹，与 `ssh-keygen -l` 相同。
+pub fn fingerprint_of(key: &str) -> Option<String> {
+    let key = check_key(key)?;
+    let raw = STANDARD.decode(key.split(' ').nth(1)?).ok()?;
+    Some(format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(raw))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +222,12 @@ mod tests {
     #[test]
     fn newer_messages_are_ignored() {
         assert_eq!(serde_json::from_str::<Control>(r#"{"type":"later","x":1}"#).unwrap(), Control::Unknown);
+    }
+
+    #[test]
+    fn fingerprints_match_ssh_keygen() {
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        assert_eq!(fingerprint_of(key).as_deref(), Some("SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"));
+        assert_eq!(fingerprint_of("ssh-rsa AAAA"), None);
     }
 }

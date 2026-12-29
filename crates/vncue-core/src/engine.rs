@@ -18,7 +18,7 @@ use std::net::IpAddr;
 
 #[path = "engine_tunnel.rs"]
 mod tunnels;
-pub use tunnels::{Proof, TunnelEffect, TunnelEvent, compatible, entry_address};
+pub use tunnels::{Proof, Sending, TunnelEffect, TunnelEvent, compatible, entry_address};
 
 /// 接口变化后先等事件合并，再开始探测。
 const SETTLE: Millis = 300;
@@ -128,6 +128,8 @@ pub enum Effect {
         path: Path,
         url: String,
         terminal: Terminal,
+        /// 改用有线时，这台设备的地址。系统应用只连着它们时，先退出再打开。为空时直接打开。
+        replace: Vec<IpAddr>,
     },
     Copy(String),
     Notify(Notice),
@@ -147,6 +149,8 @@ pub enum Effect {
         page: Page,
         device: Option<DeviceId>,
     },
+    /// 第一次有了设备，登录时自动启动。
+    LaunchAtLogin,
     /// 把已经打开的系统应用带到前面，不新建会话。
     Activate(Service),
     Tunnel(TunnelEffect),
@@ -340,6 +344,8 @@ pub struct Engine {
     locked: bool,
     /// 上次看到的屏幕共享应用是否在运行，以及上次交给它的时间。
     app_running: bool,
+    /// 上次看到的全部屏幕共享连接，包括别的 Mac 的。
+    seen: Vec<Seen>,
     handed_at: Option<Millis>,
     /// 用户改用别的线路时原来的会话。请求没成功的话，它多半还在，要继续看到有结论为止。
     prior: HashMap<Key, Path>,
@@ -409,6 +415,7 @@ impl Engine {
             woke_at: None,
             locked: false,
             app_running: false,
+            seen: vec![],
             handed_at: None,
             prior: HashMap::new(),
             access: Access::Unknown,
@@ -446,7 +453,7 @@ impl Engine {
         self.allow_self = true;
     }
 
-    /// 有收藏设备时启动即发现；没有时等用户点“查找 Mac”，避免无故弹出授权。
+    /// 有收藏设备时启动即发现；没有时等查找页打开，避免登录启动时无故弹出授权。
     pub fn start(&mut self, now: Millis) {
         if !self.prefs.devices.is_empty() {
             self.browse(now);
@@ -615,7 +622,10 @@ impl Engine {
                 let text = self.ssh_command(&device)?;
                 self.effects.push(Effect::Copy(text));
             }
-            Command::AddDevices { hosts, default } => self.add_devices(&hosts, default.as_deref())?,
+            Command::AddDevice { host } => {
+                let id = self.add_nearby(&host)?;
+                return self.connect(source, &id, Service::Screen, Via::Best, now);
+            }
             Command::AddManual { host, name } => {
                 let host = handoff::check_host(&host)?;
                 let name = if name.trim().is_empty() { host.clone() } else { handoff::check_name(&name)? };
@@ -623,12 +633,11 @@ impl Engine {
                     return Err(CommandError::AlreadyAdded);
                 }
                 let mut prefs = self.prefs.clone();
-                push_device(
-                    &mut prefs,
-                    Device { name: name.clone(), icon: DeviceIcon::guess(&name), hosts: vec![host], ..Default::default() },
-                );
-                self.commit(prefs)?;
+                let device = Device { name: name.clone(), icon: DeviceIcon::guess(&name), hosts: vec![host], ..Default::default() };
+                let id = push_device(&mut prefs, device);
+                self.commit_new(prefs)?;
                 self.browse(now);
+                return self.connect(source, &id, Service::Screen, Via::Best, now);
             }
             Command::SaveDevice { device, base_rev, draft } => {
                 let current = self.device(&device)?.clone();
@@ -790,31 +799,34 @@ impl Engine {
         self.commit(prefs)
     }
 
-    fn add_devices(&mut self, hosts: &[String], default: Option<&str>) -> Result<(), CommandError> {
-        let nearby = self.nearby();
+    fn add_nearby(&mut self, host: &str) -> Result<DeviceId, CommandError> {
+        let host = normalize_host(host);
+        let found = self.nearby().into_iter().find(|n| n.host == host).ok_or(CommandError::UnknownDevice)?;
         let mut prefs = self.prefs.clone();
-        let mut added = 0;
-        for host in hosts {
-            let Some(found) = nearby.iter().find(|n| n.host == normalize_host(host)) else { continue };
-            let id = push_device(
-                &mut prefs,
-                Device {
-                    name: handoff::check_name(&found.name).unwrap_or_else(|_| "Mac".into()),
-                    icon: found.icon,
-                    hosts: vec![handoff::check_host(&found.host)?],
-                    instance: Some(found.name.clone()),
-                    ..Default::default()
-                },
-            );
-            if default.is_some_and(|d| normalize_host(d) == found.host) {
-                prefs.default_device = Some(id);
-            }
-            added += 1;
+        let device = Device {
+            name: handoff::check_name(&found.name).unwrap_or_else(|_| "Mac".into()),
+            icon: found.icon,
+            hosts: vec![handoff::check_host(&found.host)?],
+            instance: Some(found.name),
+            ..Default::default()
+        };
+        let id = push_device(&mut prefs, device);
+        self.commit_new(prefs)?;
+        Ok(id)
+    }
+
+    /// 保存可能多出来的设备。第一次有设备时，登录时启动也会一起打开。
+    fn commit_new(&mut self, mut prefs: Prefs) -> Result<(), CommandError> {
+        let settings = &mut prefs.settings;
+        let login = self.prefs.devices.is_empty() && !settings.login_decided && !settings.launch_at_login;
+        if login {
+            (settings.launch_at_login, settings.login_decided) = (true, true);
         }
-        if added == 0 {
-            return Err(CommandError::UnknownDevice);
+        self.commit(prefs)?;
+        if login {
+            self.effects.push(Effect::LaunchAtLogin);
         }
-        self.commit(prefs)
+        Ok(())
     }
 
     /// 移除设备时一并清理与它有关的记录。
@@ -884,12 +896,14 @@ impl Engine {
     }
 
     fn uses_tailnet(device: &Device) -> bool {
-        matches!(device.tailnet, Some(Tailnet::Node { .. }))
+        !device.tailnet_off && !matches!(device.tailnet, Some(Tailnet::Address { .. }))
     }
 
-    /// 有设备关联了节点时，安排重新读取 Tailscale 状态。
+    /// 有设备可能用到节点时，安排重新读取 Tailscale 状态。
     fn want_tailnet(&mut self, at: Millis) {
-        if self.prefs.devices.iter().any(Self::uses_tailnet) {
+        // 只为按名称对应而读时，没连着 Tailscale 就不用读。
+        let on = self.ifaces.values().any(|i| i.link == Link::Tailscale);
+        if self.prefs.devices.iter().any(|d| Self::uses_tailnet(d) && (on || d.tailnet.is_some())) {
             self.tailnet_due = Some(at);
         }
     }
@@ -897,7 +911,9 @@ impl Engine {
     /// 还没拿到这台设备的 Tailscale 地址，但结果快回来了。
     fn tailnet_pending(&self, device: &Device, now: Millis) -> Option<Millis> {
         let on = self.ifaces.values().any(|i| i.link == Link::Tailscale && i.usable());
-        if !on || !Self::uses_tailnet(device) || self.tailnet_addr(device).is_some() {
+        // 按名称对应的，读到过一次就知道有没有。
+        let guessed = device.tailnet.is_none() && self.tailnet_at.is_some();
+        if !on || guessed || !Self::uses_tailnet(device) || self.tailnet_addr(device).is_some() {
             return None;
         }
         self.tailnet_due.or(self.tailnet_asked).map(|at| at + TAILNET_LIMIT).filter(|until| now < *until)
@@ -996,6 +1012,8 @@ impl Engine {
             (Service::Ssh, Some(p)) => p,
             _ => advertised,
         };
+        // 没有广播时用的端口。
+        let unlisted = if service == Service::Ssh { device.login_port() } else { service.default_port() };
         let mut covered: HashSet<(u32, IpAddr)> = HashSet::new();
         for r in self.records.values() {
             if r.key.service != service || !device.knows_host(&r.host) || self.is_self(&r.host, &r.addrs) {
@@ -1013,13 +1031,13 @@ impl Engine {
                 if covered.contains(&(*index, *addr)) || (!self.allow_self && self.own_addrs().any(|a| a == addr)) {
                     continue;
                 }
-                out.insert(Path { service, link: iface.link, ifindex: iface.index, addr: *addr, port: port(service.default_port()) });
+                out.insert(Path { service, link: iface.link, ifindex: iface.index, addr: *addr, port: port(unlisted) });
             }
         }
         if let (Some(addr), Some(iface)) =
             (self.tailnet_addr(device), self.ifaces.values().find(|i| i.link == Link::Tailscale && i.usable()))
         {
-            out.insert(Path { service, link: Link::Tailscale, ifindex: iface.index, addr, port: port(service.default_port()) });
+            out.insert(Path { service, link: Link::Tailscale, ifindex: iface.index, addr, port: port(unlisted) });
         }
         out
     }
@@ -1028,19 +1046,40 @@ impl Engine {
     fn ssh_port(&self, device: &Device, spot: &Spot) -> u16 {
         let paths: Vec<Path> = self.all_paths(device, Service::Ssh).into_iter().filter(|p| p.ifindex == spot.ifindex).collect();
         let path = paths.iter().find(|p| p.addr == spot.addr).or(paths.first());
-        path.map(|p| p.port).or(device.ssh_port).unwrap_or(Service::Ssh.default_port())
+        path.map_or_else(|| device.login_port(), |p| p.port)
     }
 
     fn tailnet_addr(&self, device: &Device) -> Option<IpAddr> {
-        match (device.tailnet.as_ref()?, &self.tailnet) {
-            (Tailnet::Address { address }, _) => {
+        match (&device.tailnet, &self.tailnet) {
+            (Some(Tailnet::Address { address }), _) => {
                 address.parse().ok().or_else(|| self.host_addrs.get(address).and_then(|a| a.first()).map(|(_, a)| *a))
             }
-            (Tailnet::Node { id, .. }, TailnetState::Running(nodes)) => {
+            (Some(Tailnet::Node { id, .. }), TailnetState::Running(nodes)) => {
                 nodes.iter().find(|n| n.id == *id && n.online).and_then(|n| n.address.parse().ok())
             }
+            (None, _) => self.guess_node(device).filter(|n| n.online).and_then(|n| n.address.parse().ok()),
             _ => None,
         }
+    }
+
+    /// 没有手动关联时，按名称找对应的节点。只认同一个用户的，而且必须唯一；拿不准就不用。
+    fn guess_node(&self, device: &Device) -> Option<&TailnetNode> {
+        let TailnetState::Running(nodes) = &self.tailnet else { return None };
+        let fits = |d: &Device, n: &TailnetNode| {
+            let node = n.name.to_lowercase();
+            // 重名的节点会加上数字后缀，也算候选，这样有两台同名时不会猜错。
+            let base = node.rsplit_once('-').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|(b, _)| b);
+            let hosts = d.hosts.iter().filter(|h| h.parse::<IpAddr>().is_err()).map(|h| normalize_host(h));
+            hosts.filter_map(|h| h.split('.').next().map(str::to_owned)).any(|h| h == node || Some(h.as_str()) == base)
+        };
+        if device.tailnet_off || device.tailnet.is_some() {
+            return None;
+        }
+        let mut found = nodes.iter().filter(|n| fits(device, n));
+        let node = found.next().filter(|n| n.mine && found.next().is_none())?;
+        let linked =
+            |d: &Device| matches!(&d.tailnet, Some(Tailnet::Node { id, .. }) if *id == node.id) || d.tailnet.is_none() && fits(d, node);
+        (!self.prefs.devices.iter().any(|d| d.id != device.id && linked(d))).then_some(node)
     }
 
     fn policy(&self, device: &Device) -> RoutePolicy {
@@ -1320,17 +1359,30 @@ impl Engine {
         }
         if key.1 == Service::Ssh && self.prefs.settings.terminal == Terminal::Copy {
             let name = self.ifaces.get(&path.ifindex).map(|i| i.name.as_str());
-            self.effects.push(Effect::Copy(handoff::ssh_command(path, device.ssh_user.as_deref(), name)));
+            self.effects.push(Effect::Copy(handoff::ssh_command(path, device.login_user(), name)));
             self.finish(request.id, Ok(path.link));
             self.sessions.remove(&key);
             return;
         }
-        let Some(url) = handoff::url(path, device.ssh_user.as_deref(), device.share.as_deref()) else {
+        let Some(url) = handoff::url(path, device.login_user(), device.share.as_deref()) else {
             self.fail(&key, request, FailReason::ManualOnly, Some(path.clone()), now);
             return;
         };
-        self.effects.push(Effect::Open { request: request.id, path: path.clone(), url, terminal: self.prefs.settings.terminal });
+        // 换到有线时原来的窗口没有用了，由执行层确认没有连着别的 Mac 后先关掉。
+        let replace = match self.prior.get(&key) {
+            Some(old) if request.via == Via::Wired && request.source != Source::Plug && !old.link.is_wired() => {
+                self.addresses(&device, old)
+            }
+            _ => vec![],
+        };
+        self.effects.push(Effect::Open { request: request.id, path: path.clone(), url, terminal: self.prefs.settings.terminal, replace });
         self.sessions.insert(key, Session::Launching { request, path: path.clone(), since: now });
+    }
+
+    /// 这台设备屏幕共享的全部地址，包括正在用的那个。
+    fn addresses(&self, device: &Device, live: &Path) -> Vec<IpAddr> {
+        let known = self.all_paths(device, Service::Screen).into_iter().map(|p| p.addr);
+        known.chain([live.addr]).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     fn on_opened(&mut self, request: u64, ok: bool, now: Millis) {
@@ -1426,6 +1478,7 @@ impl Engine {
 
     fn on_sessions(&mut self, seen: &[Seen], app_running: bool, now: Millis) {
         self.app_running = app_running;
+        self.seen = seen.to_vec();
         for plug in &mut self.plugs {
             plug.looked = true;
         }
@@ -1577,7 +1630,7 @@ impl Engine {
             return;
         }
         let Some(device) = self.prefs.device(&id) else { return };
-        let saved = device.ssh_fingerprint.clone();
+        let saved = device.known_fingerprint();
         let found = fingerprint.and_then(|f| handoff::check_fingerprint(&f).ok());
         let matches = saved.as_ref().zip(found.as_ref()).map(|(a, b)| a == b);
         // 读取期间接口变过时，这个地址后面可能已经是另一台机器，结果只用于显示。
@@ -2007,7 +2060,7 @@ impl Engine {
                     }
                     continue;
                 }
-                let eligible = device.auto_open && path.link.is_direct() && !self.locked && device.ssh_fingerprint.is_some();
+                let eligible = device.auto_open && path.link.is_direct() && !self.locked && device.known_fingerprint().is_some();
                 if !eligible {
                     self.plugs[index].close(&device.id);
                     self.tell(index, device, &path, false, now);
@@ -2184,6 +2237,7 @@ impl Engine {
         let open = |id: &DeviceId, ifindex: u32| self.plugs.iter().any(|p| p.genuine && p.ifindex == ifindex && !p.done.contains(id));
         for device in &self.prefs.devices {
             let urgent = self.identifying(device, now).is_some();
+            let polled = self.login_poll(&device.id, now);
             for service in Service::ALL {
                 let key = (device.id.clone(), service);
                 let watched = self.watch.as_ref() == Some(&key);
@@ -2199,6 +2253,9 @@ impl Engine {
                         // 刚插上的线再测一次，确认稳定后才提醒或自动打开。
                         Some((h, at)) if h.consecutive_oks() == 1 && fresh.contains(&path.ifindex) => at + 700,
                         Some((_, at)) if watched => at + 1_000,
+                        Some((h, at)) if service == Service::Ssh && h.status() != Status::Up && polled.is_some() => {
+                            at + polled.unwrap_or_default()
+                        }
                         Some((_, at)) if (waiting || urgent) && path.link.is_wired() && service == Service::Screen => at + 700,
                         Some((h, at))
                             if service == Service::Screen
@@ -2310,7 +2367,7 @@ impl Engine {
     pub fn ssh_command(&self, id: &str) -> Result<String, CommandError> {
         let path = self.best_known_path(id, Service::Ssh)?;
         let name = self.ifaces.get(&path.ifindex).map(|i| i.name.as_str());
-        Ok(handoff::ssh_command(&path, self.device(id)?.ssh_user.as_deref(), name))
+        Ok(handoff::ssh_command(&path, self.device(id)?.login_user(), name))
     }
 
     /// 只给出地址，不发起连接。
@@ -2462,14 +2519,26 @@ impl Engine {
             services: Service::ALL.into_iter().filter(|s| self.can_open(device, *s, now)).collect(),
             changed_fingerprint: changed,
             identity,
-            auto_open_needs_trust: device.auto_open && device.ssh_fingerprint.is_none(),
+            auto_open_needs_trust: device.auto_open && device.known_fingerprint().is_none(),
+            auto: AutoConnection {
+                user: device.tunnel.as_ref().map(|t| t.user.clone()),
+                port: device.tunnel.as_ref().map_or(Service::Ssh.default_port(), |t| t.port),
+                tailnet: self.guess_node(device).map(|n| n.name.clone()),
+            },
+            replaces: match (&primary, &session) {
+                (Primary::SwitchToWired { .. }, Session::Live { path, .. }) => {
+                    let own = self.addresses(device, path);
+                    !self.seen.is_empty() && self.seen.iter().all(|s| own.contains(&s.remote))
+                }
+                _ => false,
+            },
             routes,
             reason,
             tunnel: self.tunnel_view(device, now),
             pairing: self.pairing_view(&device.id),
             alias: self.prefs.alias(device),
             // 配对的细节界面用不到，不发过去。
-            config: Device { tunnel: None, ..device.clone() },
+            config: Device { tunnel: None, ssh_fingerprint: device.known_fingerprint(), ..device.clone() },
         }
     }
 

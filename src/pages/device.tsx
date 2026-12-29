@@ -1,16 +1,15 @@
 import { cn } from "cn";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FingerprintDialog } from "@/components/dialogs";
 import { Icon, type IconName } from "@/components/icon";
 import { Group, Row, RowButton, Screen } from "@/components/layout";
 import { GlyphIcon, Hero, statusText } from "@/components/link-art";
-import { TunnelRow } from "@/components/tunnel";
+import { DevServices, PairRow } from "@/components/tunnel";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { primaryText, secondaryText } from "@/lib/actions";
 import type { DeviceView, Service } from "@/lib/contract";
 import { failureText, formatMs } from "@/lib/i18n";
-import { useSnapshot } from "@/lib/live";
 import { useLang, useT } from "@/lib/text";
 import { useUi } from "@/lib/ui";
 import { useRun } from "@/lib/use-run";
@@ -33,12 +32,12 @@ function Round({ icon, label, disabled, busy, onClick }: { icon: IconName; label
 }
 
 export function DevicePage({ d }: { d: DeviceView }) {
-  const s = useSnapshot();
   const t = useT();
   const lang = useLang();
   const run = useRun();
   const go = useUi((u) => u.go);
   const id = d.config.id;
+  const paired = usePairedNow(d);
   if (d.primary.kind === "pickIdentity") return <Identity d={d} />;
   if (d.primary.kind === "verifyIdentity") return <Changed d={d} />;
 
@@ -50,12 +49,16 @@ export function DevicePage({ d }: { d: DeviceView }) {
     : d.failure
       ? failureText(lang, "screen", d.failure)
       : d.primary.kind === "switchToWired"
-        ? t.endOldFirst
+        ? d.replaces
+          ? t.closesCurrent
+          : t.endOldFirst
         : d.session.kind === "observed"
           ? t.inUse
           : d.session.kind === "handedOff"
             ? t.handedOff
-            : null;
+            : paired
+              ? t.justPaired
+              : null;
   const primary = d.primary.kind === "switchToWired" ? `${t.switchToWired}${wiredLatency(d)}` : primaryText(lang, d.primary);
   const armed = (d.primary.kind === "openWhenReady" || d.primary.kind === "openWhenWired") && d.primary.armed;
 
@@ -85,26 +88,35 @@ export function DevicePage({ d }: { d: DeviceView }) {
         <Round icon="folder" label={t.sharedFolders} disabled={!d.services.includes("files")} busy={d.opening.includes("files")} onClick={() => void connect("files")} />
       </div>
       <Group className="w-full max-w-[420px]">
-        <Row icon="cable" title={t.autoOpen} note={d.autoOpenNeedsTrust ? t.autoOpenNeedsTrust : undefined}>
-          {d.autoOpenNeedsTrust && (
-            <Button variant="secondary" size="sm" onClick={() => go("device", id, "more")}>
-              {t.verify}
-            </Button>
-          )}
-          <Switch aria-label={t.autoOpen} checked={d.config.autoOpen} onCheckedChange={(on) => void run({ type: "setAutoOpen", device: id, on })} />
-        </Row>
-        <TunnelRow d={d} />
-        {s.devices.length > 1 && (
-          <Row icon="star" title={t.setDefault}>
-            <Switch aria-label={t.setDefault} checked={d.isDefault} disabled={d.isDefault} onCheckedChange={() => void run({ type: "setDefault", device: id })} />
+        {(d.tunnel || d.config.autoOpen) && (
+          <Row icon="cable" title={t.autoOpen} note={d.autoOpenNeedsTrust ? t.autoOpenNeedsTrust : undefined}>
+            <Switch aria-label={t.autoOpen} checked={d.config.autoOpen} onCheckedChange={(on) => void run({ type: "setAutoOpen", device: id, on })} />
           </Row>
         )}
+        <PairRow d={d} />
+        <DevServices d={d} />
         <RowButton icon="gear" onClick={() => go("device", id, "more")}>
           {t.more}
         </RowButton>
       </Group>
     </Screen>
   );
+}
+
+/** 配对刚在眼前完成，告诉用户能做什么。 */
+function usePairedNow(d: DeviceView): boolean {
+  const [pairing, setPairing] = useState(false);
+  const [done, setDone] = useState(false);
+  const busy = d.pairing !== null;
+  const works = !!d.tunnel && !busy;
+  useEffect(() => {
+    if (busy) setPairing(true);
+    else if (pairing) {
+      setPairing(false);
+      setDone(works);
+    }
+  }, [busy, pairing, works]);
+  return done && works;
 }
 
 function wiredLatency(d: DeviceView): string {

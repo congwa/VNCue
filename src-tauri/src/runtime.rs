@@ -14,7 +14,7 @@ use std::time::Duration;
 use tauri::AppHandle;
 use tauri::ipc::Channel;
 use tokio::sync::{Semaphore, mpsc, oneshot};
-use vncue_core::command::{Command, CommandError, Page, Source, Via};
+use vncue_core::command::{Command, CommandError, Page, Source, TunnelCommand, Via};
 use vncue_core::engine::{Ack, Effect, Engine, Event, TunnelEffect, TunnelEvent};
 use vncue_core::ipc::{Action, Check, ErrorCode, Reply, StatusLine, TunnelLine, match_name};
 use vncue_core::model::{Link, Millis, Service};
@@ -31,6 +31,11 @@ const OBSERVE: Duration = Duration::from_secs(3);
 /// 刚启动时，命令行最多等这么久让线路测出结论。
 const CLI_SETTLE: Millis = 4_000;
 const MAX_PROBES: usize = 16;
+/// 启动后过一阵再检查更新，之后每天一次。
+const UPDATE_FIRST: Duration = Duration::from_secs(30);
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// 换线路时，等屏幕共享退出这么久。
+const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 type CommandResult = Result<(), CommandError>;
 
@@ -45,6 +50,8 @@ enum Msg {
     Push(PushBody),
     Report(bool, oneshot::Sender<String>),
     Agent(tokio::net::UnixStream),
+    /// 用户在拖文件的卡片上点了“配对”。
+    Pair,
     Facts(Box<dyn FnOnce(&mut Facts) + Send>),
     Stop(oneshot::Sender<()>),
 }
@@ -60,6 +67,10 @@ impl Handle {
 
     pub fn event(&self, event: Event) {
         self.send(Msg::Event(event));
+    }
+
+    pub fn pair(&self) {
+        self.send(Msg::Pair);
     }
 
     pub fn agent(&self, stream: tokio::net::UnixStream) {
@@ -187,7 +198,8 @@ pub struct Parts {
     pub windows: Windows,
 }
 
-pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
+/// `quiet` 表示由命令行在后台唤起，不打开窗口。
+pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
     let Parts { app, handle, dir, store, prefs, tray, windows } = parts;
     let settings = prefs.settings.clone();
     let unreadable = store.unreadable();
@@ -245,8 +257,8 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         })
     };
     on_main({
-        let courier = courier.clone();
-        move || dropzone::connect(courier)
+        let (courier, handle) = (courier.clone(), handle.clone());
+        move || dropzone::connect(courier, move || handle.pair())
     });
     let host = net::local_host();
     let name = net::computer_name().unwrap_or_else(|| host.trim_end_matches(".local").to_owned());
@@ -294,7 +306,13 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
     }
     rt.engine.start(now());
     rt.settle();
+    // 第一次打开时带用户去添加。登录时自动启动的不打扰。
+    if rt.engine.prefs().devices.is_empty() && !unreadable && !quiet && !settings.launch_at_login {
+        rt.windows.show(Page::Find, None);
+    }
 
+    let mut updates = tokio::time::interval_at(tokio::time::Instant::now() + UPDATE_FIRST, UPDATE_EVERY);
+    updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut observe = tokio::time::interval(OBSERVE);
     observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -327,6 +345,11 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
                     }
                 }
             }
+            _ = updates.tick() => {
+                if rt.engine.prefs().settings.auto_update {
+                    updater::refresh(&rt.app, &rt.handle, &rt.engine.facts().update);
+                }
+            }
             () = sleep(wake) => rt.engine.handle(Event::Tick, now()),
             _ = observe.tick(), if watching || sharing => {
                 if watching {
@@ -339,6 +362,19 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
             }
         }
         rt.settle();
+    }
+}
+
+/// 退出系统应用，为换线路让出位置。只要还连着 `own` 以外的地址，就不动它，另开一个窗口。
+async fn close_windows(service: Service, own: &[std::net::IpAddr]) {
+    let (seen, running) = sessions::observe();
+    if !running || seen.is_empty() || !seen.iter().all(|s| own.contains(&s.remote)) {
+        return;
+    }
+    on_main(move || open::quit(service));
+    let end = tokio::time::Instant::now() + QUIT_LIMIT;
+    while !open::running_pids(service).is_empty() && tokio::time::Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -404,9 +440,25 @@ impl Runtime {
                 let tunnels = self.tunnels.clone();
                 tokio::spawn(async move { tunnels.incoming(stream).await });
             }
+            Msg::Pair => self.pair(),
             Msg::Facts(change) => self.change_facts(change),
             Msg::Stop(_) => unreachable!("在主循环处理"),
         }
+    }
+
+    /// 只有一台时直接配对，几台时由用户选，没有时去找。
+    fn pair(&mut self) {
+        let devices = &self.engine.prefs().devices;
+        let (page, device) = match devices.as_slice() {
+            [] => (Page::Find, None),
+            [one] => (Page::Device, Some(one.id.clone())),
+            _ => (Page::All, None),
+        };
+        if let Some(device) = device.clone() {
+            let action = TunnelCommand::Pair { device, user: None };
+            let _ = self.command(Source::Window, Command::Tunnel { action });
+        }
+        self.windows.show(page, device);
     }
 
     fn change_facts(&mut self, change: impl FnOnce(&mut Facts)) {
@@ -590,9 +642,22 @@ impl Runtime {
                     handle.event(Event::Probed { path, generation, verify, outcome });
                 });
             }
-            Effect::Open { request, path, url, .. } => {
+            Effect::Open { request, path, url, replace, .. } => {
                 let service = path.service;
-                on_main(move || open::open(service, &url, move |ok| handle.event(Event::Opened { request, ok })));
+                tokio::spawn(async move {
+                    if !replace.is_empty() {
+                        close_windows(service, &replace).await;
+                    }
+                    on_main(move || open::open(service, &url, move |ok| handle.event(Event::Opened { request, ok })));
+                });
+            }
+            Effect::LaunchAtLogin => {
+                if !login::set(true) {
+                    // 没有登记成功，设置里如实显示为关。
+                    let change = SettingChange::LaunchAtLogin(false);
+                    let _ = self.engine.command(Source::Window, Command::Change { change }, now());
+                }
+                self.change_facts(|f| f.login = login::state());
             }
             Effect::Activate(service) => on_main(move || {
                 open::activate(service);

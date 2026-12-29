@@ -7,10 +7,14 @@ VNCue has no accounts and no analytics. It uploads nothing.
 ## Network access
 
 - **Local network**: finds Macs that offer Screen Sharing, Remote Login or File Sharing, and tests whether your saved Macs can be reached. It does not scan address ranges.
-- **Tailscale**: if installed, VNCue asks the Tailscale app on this Mac for node status.
-- **Nearby Macs**: when a Mac you paired or verified can't be found, VNCue checks the host keys of nearby Macs that have Remote Login on, in case it was renamed. It does not log in.
+- **Tailscale**: if it is installed and connected, VNCue asks the Tailscale app on this Mac for node status and finds your saved Macs by name. The query stays on this Mac.
+- **Nearby Macs**: when a Mac you paired, or whose fingerprint was saved, can't be found, VNCue checks the host keys of nearby Macs that have Remote Login on, in case it was renamed. It does not log in.
 - **Paired Macs**: VNCue keeps an SSH tunnel to a Mac only after you click Pair and sign in to it. The two Macs tell each other their current host and computer names.
-- **Update source**: contacted only when you click Check for Updates. Builds without an update source never contact one.
+- **Update source**: builds with an update source contact it once a day to check for and download a new version. No information about your devices is included. If you turn off Update automatically in About, it is contacted only when you click Check for Updates. Builds without an update source never contact one.
+
+## What VNCue looks at on this Mac
+
+After pairing, VNCue looks at which ports your own programs listen on and the commands that started them, to recognize web dev servers. This happens only on this Mac and the commands are not saved. The paired Mac is told only the names and ports of shared services.
 
 ## What is stored on this Mac
 

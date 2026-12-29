@@ -335,7 +335,7 @@ mod tests {
     use super::super::card::tests::{at, caught, reached, run, target};
     use super::super::card::{Card, PANEL};
     use super::*;
-    use crate::courier::Stage;
+    use crate::courier::{Stage, Status};
     use block2::RcBlock;
     use objc2::AnyThread;
     use objc2::runtime::Bool;
@@ -386,6 +386,18 @@ mod tests {
             run(&mut c, seconds, false);
             c
         };
+        let unpaired = || {
+            let mut c = grown(vec![], 0.6, CX);
+            c.hold(true);
+            c.catch();
+            run(&mut c, 2.0, false);
+            c
+        };
+        let queued = || {
+            let mut c = told(Stage::Sending, 42, 1.0);
+            c.hear(at(Stage::Sending, 42).map(|s| Status { queued: 1, ..s }));
+            c
+        };
         let full = Trouble::Refused(Refusal::Space);
         let shots: Vec<(Card, &Theme)> = vec![
             (grown(one(), 0.08, CX), &DARK),
@@ -403,6 +415,9 @@ mod tests {
             (many(false), &DARK),
             (many(true), &DARK),
             (grown(vec![], 0.8, CX), &DARK),
+            (unpaired(), &DARK),
+            (unpaired(), &LIGHT),
+            (queued(), &DARK),
             (grown(vec![target("Mac mini", Ready::Off)], 0.8, CX), &DARK),
             (many(true), &LIGHT),
             (told(Stage::Sending, 46, 1.0), &LIGHT),

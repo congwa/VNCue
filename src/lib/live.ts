@@ -13,9 +13,9 @@ function set(next: Live) {
   for (const l of listeners) l();
 }
 
-function subscribe(listener: () => void) {
+export function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => void listeners.delete(listener);
 }
 
 export const getSnapshot = () => state.snapshot;

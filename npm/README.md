@@ -11,7 +11,7 @@ npm install -g @cong_wa/vncue
 vncue
 ```
 
-第二条命令会把 VNCue.app 放进“应用程序”并打开，图标出现在菜单栏。点图标，选“查找 Mac”。
+第二条命令会把 VNCue.app 放进“应用程序”并打开。它会直接开始查找，找到后点“打开屏幕共享”，以后点菜单栏图标就能连。
 
 另一台 Mac 不用安装 VNCue，只要打开“系统设置 › 通用 › 共享 › 屏幕共享”。
 
@@ -31,7 +31,7 @@ npm install -g @cong_wa/vncue
 vncue
 ```
 
-The second command puts VNCue.app in Applications and opens it. Click its menu bar icon and choose Find a Mac.
+The second command puts VNCue.app in Applications and opens it. It starts searching right away. Click Open Screen Sharing when it finds your Mac. After that, connect from the menu bar icon.
 
 The other Mac doesn't need VNCue. Turn on System Settings › General › Sharing › Screen Sharing there.
 

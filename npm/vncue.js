@@ -42,7 +42,7 @@ const pids = (app) => {
 async function quit(app) {
   for (const pid of pids(app)) process.kill(pid, "SIGTERM");
   for (let i = 0; i < 50 && pids(app).length; i++) await new Promise((r) => setTimeout(r, 100));
-  if (pids(app).length) throw new Error(zh ? "VNCue 没有退出。它可能正在询问未保存的编辑，处理后再试" : "VNCue did not quit. It may be asking about unsaved edits. Answer it, then try again");
+  if (pids(app).length) throw new Error(zh ? "VNCue 没有退出。从它的菜单里退出后再试" : "VNCue did not quit. Quit it from its menu, then try again");
 }
 
 function writable(dir) {

@@ -321,7 +321,7 @@ impl Mac {
 
     /// 开放一个端口给对方。
     fn share(&self, ports: &[(u16, &str)]) {
-        let list = ports.iter().map(|(port, program)| LocalPort { port: *port, program: (*program).into() }).collect();
+        let list = ports.iter().map(|(port, program)| LocalPort { port: *port, program: (*program).into(), web: None }).collect();
         let local = LocalServices { login: self.sshd.is_some(), ports: list, ..Default::default() };
         self.event(Event::Tunnel { event: TunnelEvent::Local { local } });
         for (port, program) in ports {
@@ -384,7 +384,7 @@ async fn two(extra: &str, installed: bool) -> (Mac, Mac) {
 }
 
 fn pair() -> TunnelCommand {
-    TunnelCommand::Pair { device: "d1".into() }
+    TunnelCommand::Pair { device: "d1".into(), user: None }
 }
 
 /// 原样送回收到的内容。
@@ -679,7 +679,7 @@ async fn offer(a: &Tunnels, b: &Tunnels, rx: &mut mpsc::UnboundedReceiver<Tunnel
     use vncue_core::tunnel_wire::{Offer, port_id};
     let pair = "9".repeat(32);
     let served = ports.iter().map(|p| Served { offer: Offer { id: port_id(*p), service: None, name: "x".into() }, port: *p }).collect();
-    b.execute(TunnelEffect::Serve { pair: pair.clone(), served });
+    b.execute(TunnelEffect::Serve { pair: pair.clone(), served: Some(served) });
     a.execute(TunnelEffect::Listen { pair, ports: ports.iter().map(|p| (port_id(*p), None)).chain([("port-1".into(), None)]).collect() });
     loop {
         if let Some(TunnelEvent::Entries { ports: got, .. }) = rx.recv().await {
@@ -756,6 +756,34 @@ async fn a_retired_connection_finishes_its_visits() {
     }
 }
 
+/// 断线不等于不再接收：收到一半的留着，真的关掉接收才删除。
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_file_outlives_the_line_but_not_a_refusal() {
+    use vncue_core::parcel::{Parcel, Piece};
+    use vncue_core::tunnel_wire::Offer;
+    let (a, b, _arx, _brx, dir) = wired(&"b".repeat(32)).await;
+    let pair = "9".repeat(32);
+    let serve = |served| b.execute(TunnelEffect::Serve { pair: pair.clone(), served });
+    serve(Some(vec![Served { offer: Offer { id: DROP.into(), service: None, name: DROP.into() }, port: 0 }]));
+    let (mut stream, _lease) = a.parcel(&pair).await.unwrap();
+    write_line(&mut stream, &Parcel { id: "5".repeat(32), items: 1, bytes: 9 }).await.unwrap();
+    read_line(&mut stream).await.unwrap();
+    write_line(&mut stream, &Piece::File { path: vec!["x".into()], size: 9, mode: 0o600, modified: 0, from: 0 }).await.unwrap();
+    let kept = || std::fs::read_dir(dir.join("Downloads-b")).is_ok_and(|mut d| d.next().is_some());
+    assert!(kept());
+    serve(None);
+    sleep(Duration::from_millis(300)).await;
+    assert!(kept(), "断线时丢掉了收到一半的内容");
+    serve(Some(vec![]));
+    for _ in 0..100 {
+        if !kept() {
+            return;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    panic!("关掉接收后没有清理");
+}
+
 /// 上次的端口被占用时换一个，没被占用时沿用。
 #[tokio::test]
 async fn entries_reuse_their_port_unless_taken() {
@@ -780,8 +808,7 @@ impl Mac {
     async fn drop_files(&self, roots: Vec<PathBuf>) {
         for _ in 0..500 {
             if let Some(to) = self.courier.targets().1.into_iter().find(|t| t.ready == Ready::Yes) {
-                assert!(self.courier.start(&to, roots, "x".into()));
-                return;
+                return self.courier.start(&to, roots, "x".into());
             }
             sleep(Duration::from_millis(20)).await;
         }
@@ -873,6 +900,37 @@ async fn a_dropped_file_survives_a_broken_connection() {
     assert!(low > 16 << 20 && parts > 1, "从头传了：{low}");
     assert_eq!(b.landed(), ["电影.mov"]);
     assert!(std::fs::read(b.dir.join("Downloads/电影.mov")).unwrap() == std::fs::read(file).unwrap());
+}
+
+/// 正在传时放下的排在后面，依次传完；取消只影响正在传的那一批。没配对时放下的，配对后自己开始传。
+#[tokio::test(flavor = "multi_thread")]
+async fn batches_wait_for_their_turn() {
+    let (a, b) = two("", true).await;
+    let early = a.file("先放下的.txt", 9);
+    a.courier.hold(vec![early], "先放下的.txt".into());
+    assert!(a.courier.holding() && a.courier.status().is_none());
+    a.run(pair());
+    a.up().await;
+    a.sent("配对后开始传", |s| s.stage == Stage::Done).await;
+    assert!(!a.courier.holding());
+    assert_eq!(b.landed(), ["先放下的.txt"]);
+
+    let big = a.file("大.bin", 192 << 20);
+    a.drop_files(vec![big]).await;
+    a.sent("传了一些", |s| s.sent > 8 << 20).await;
+    a.drop_files(vec![a.file("二.txt", 2)]).await;
+    a.drop_files(vec![a.file("三.txt", 3)]).await;
+    a.sent("排着两批", |s| s.queued == 2 && s.stage == Stage::Sending).await;
+    a.until("菜单里也能看到", |_| a.courier.status().is_some_and(|s| s.queued == 2)).await;
+    a.courier.cancel();
+    for _ in 0..500 {
+        if b.landed().len() == 3 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(b.landed(), ["三.txt", "二.txt", "先放下的.txt"]);
+    a.sent("全部传完", |s| s.stage == Stage::Done && s.queued == 0).await;
 }
 
 /// 对方中途关掉接收，或这边取消，都不留下半个文件。

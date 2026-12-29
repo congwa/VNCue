@@ -7,8 +7,8 @@ use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
-    UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationPresentationOptions, UNNotificationRequest,
-    UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -40,8 +40,9 @@ define_class!(
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(&self, _: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
-            // 只有点了按钮才执行；点通知正文或关掉它都不触发动作。
-            if response.actionIdentifier().to_string() == ACTION {
+            // 点按钮和点通知正文一样；关掉它不触发动作。
+            let action = response.actionIdentifier();
+            if action.to_string() == ACTION || *action == *unsafe { UNNotificationDefaultActionIdentifier } {
                 let info = response.notification().request().content().userInfo();
                 let key = NSString::from_str(PAYLOAD);
                 if let Some(text) = info.objectForKey(&key).and_then(|v| v.downcast::<NSString>().ok()) {

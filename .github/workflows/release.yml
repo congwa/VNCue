@@ -19,6 +19,9 @@ jobs:
   test:
     needs: verify
     uses: ./.github/workflows/ci.yml
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   # 只有创建 Release 的任务可以写仓库；编译会运行第三方依赖的代码，保持只读。
   release:
@@ -33,11 +36,18 @@ jobs:
         with:
           name: VNCue-adhoc
           path: files
+      # 没有配置更新签名密钥时没有这一份，按模式下载才不会因此失败。
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: updater
+          path: files
+          merge-multiple: true
       - name: 创建 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
+          node scripts/update-manifest.mjs "$GITHUB_REF_NAME" files
           (cd files && sha256sum *.dmg > SHA256SUMS && cat SHA256SUMS)
           flags=()
           [[ "$GITHUB_REF_NAME" == *-* ]] && flags+=(--prerelease)

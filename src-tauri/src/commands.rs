@@ -60,22 +60,8 @@ pub async fn save_report(window: WebviewWindow, handle: State<'_, Handle>, full:
 }
 
 #[tauri::command]
-pub async fn set_dirty(window: WebviewWindow, windows: State<'_, Windows>, dirty: bool) -> Result<()> {
-    check(&window)?;
-    windows.set_dirty(dirty);
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn remember(window: WebviewWindow, windows: State<'_, Windows>, page: Page, device: Option<DeviceId>) -> Result<()> {
     check(&window)?;
     windows.remember(page, device);
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn close(window: WebviewWindow, windows: State<'_, Windows>, quit: bool) -> Result<()> {
-    check(&window)?;
-    windows.close(quit);
     Ok(())
 }

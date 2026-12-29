@@ -1,25 +1,22 @@
 import { cn } from "cn";
 import { useCallback, useEffect, useState } from "react";
-import { ConflictDialog, UnsavedDialog } from "./components/dialogs";
 import { Sidebar } from "./components/sidebar";
 import { Button } from "./components/ui/button";
 import { bridge } from "./lib/bridge";
 import type { Page, PushBody } from "./lib/contract";
 import { connect, useLive, useSnapshot } from "./lib/live";
 import { useLang, useT } from "./lib/text";
-import { isDirty, resolve, run, useUi } from "./lib/ui";
+import { resolve, run, useUi } from "./lib/ui";
 import { AboutPage } from "./pages/about";
 import { AllPage } from "./pages/all";
 import { DevicePage } from "./pages/device";
 import { DetailsPage, DiagnosePage } from "./pages/diagnose";
-import { DonePage, FindPage } from "./pages/find";
-import { MorePage } from "./pages/more";
+import { FindPage } from "./pages/find";
+import { InfoPage, MorePage, PortsPage } from "./pages/more";
 import { AdvancedPage, SettingsPage } from "./pages/settings";
 
 function onEvent(body: Exclude<PushBody, { type: "snapshot" }>) {
-  const ui = useUi.getState();
-  if (body.type === "navigate") ui.go(body.page, body.device);
-  else ui.ask({ quit: body.quit });
+  useUi.getState().go(body.page, body.device);
 }
 
 export function App() {
@@ -67,7 +64,7 @@ function Window() {
   // 只在看得见、而且需要的页面采样。最小化或切走即停。
   const sampled = visible && id && (page === "diagnose" || (page === "device" && sub === "more" && routesOpen)) ? id : null;
   const service = page === "diagnose" ? ui.service : "screen";
-  const nearby = visible && page === "find" && sub !== "done" && s.searching;
+  const nearby = visible && page === "find";
   useEffect(() => {
     void run({ type: "watch", device: sampled, service, nearby });
   }, [sampled, service, nearby]);
@@ -76,34 +73,29 @@ function Window() {
     void bridge().remember(page, id).catch(() => {});
   }, [page, id]);
 
-  const dirty = Object.values(ui.drafts).some(isDirty);
-  useEffect(() => {
-    void bridge().setDirty(dirty).catch(() => {});
-  }, [dirty]);
-
   const routes = useCallback((open: boolean) => setRoutesOpen(open), []);
   const first = page === "find" && s.devices.length === 0;
 
   let body;
-  if (page === "find" && sub === "done" && device) body = <DonePage d={device} />;
-  else if (page === "find") body = <FindPage />;
+  if (page === "find") body = <FindPage />;
   else if (page === "all") body = <AllPage />;
   else if (page === "settings") body = sub === "advanced" ? <AdvancedPage /> : <SettingsPage />;
   else if (page === "about") body = <AboutPage />;
   else if (!device) body = <FindPage />;
   else if (page === "diagnose") body = sub === "details" ? <DetailsPage d={device} /> : <DiagnosePage d={device} />;
-  else body = sub === "more" ? <MorePage key={id} d={device} onRoutesOpen={routes} /> : <DevicePage d={device} />;
+  else if (sub === "more") body = <MorePage key={id} d={device} onRoutesOpen={routes} />;
+  else if (sub === "info") body = <InfoPage key={id} d={device} />;
+  else if (sub === "ports" && device.tunnel) body = <PortsPage d={device} tunnel={device.tunnel} />;
+  else body = <DevicePage key={id} d={device} />;
 
   return (
     <div className="flex h-full">
-      {!first && !(page === "find" && sub === "done") && <Sidebar page={page} device={id} />}
+      {!first && <Sidebar page={page} device={id} />}
       <div className="relative min-w-0 flex-1">
         {body}
         <div data-tauri-drag-region className="absolute inset-x-0 top-0 h-7" />
         <Notice page={page} />
       </div>
-      <UnsavedDialog />
-      <ConflictDialog />
     </div>
   );
 }
