@@ -28,6 +28,10 @@ peer: string, user: string, port: number, hostKey: string | null, auto: boolean,
  */
 hidden: Array<Service>, allowed: Array<AllowedPort>, 
 /**
+ * 是否收下对方拖过来的文件。
+ */
+receive: boolean, 
+/**
  * 每项服务上次用的入口端口。
  */
 entries: { [key in string]?: number }, };
@@ -74,7 +78,7 @@ export type Via = { "kind": "best" } | { "kind": "wired" } | { "kind": "once", "
 
 export type Page = "home" | "find" | "all" | "device" | "diagnose" | "settings" | "about";
 
-export type TunnelCommand = { "kind": "pair", device: string, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, };
+export type TunnelCommand = { "kind": "pair", device: string, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, } | { "kind": "receive", device: string, on: boolean, } | { "kind": "showSend" } | { "kind": "retrySend" } | { "kind": "cancelSend" } | { "kind": "showReceived" };
 
 export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevices", hosts: Array<string>, default: string | null, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "openSharingSettings" } | { "type": "installCli" } | { "type": "tunnel", action: TunnelCommand, } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
 
@@ -130,7 +134,21 @@ offers: Array<OfferView>,
 /**
  * 向对方开放的系统服务。
  */
-shared: Array<ShareView>, ports: Array<PortView>, };
+shared: Array<ShareView>, ports: Array<PortView>, 
+/**
+ * 是否收下对方拖过来的文件。
+ */
+receive: boolean, 
+/**
+ * 现在可以拖文件给对方。
+ */
+accepts: boolean, };
+
+export type SendingView = { name: string, percent: number, 
+/**
+ * 停下来了，等用户决定要不要再试。
+ */
+failed: boolean, };
 
 export type PairStep = "signingIn" | "terminal" | "checking" | "askInstall" | "installing" | "exchanging" | "verifying";
 
@@ -212,7 +230,7 @@ export type FingerprintView = { "kind": "scanning", device: string, } | { "kind"
  */
 elsewhere: boolean, } | { "kind": "failed", device: string, };
 
-export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, };
+export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, sending: SendingView | null, };
 
 export type Push = { window: number, seq: number, body: PushBody, };
 

@@ -6,7 +6,9 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, NSWorkspaceDidWakeNotification};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
-use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSString};
+use objc2_foundation::{
+    NSActivityOptions, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSProcessInfo, NSString,
+};
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -47,6 +49,26 @@ pub fn subscribe(handler: impl Fn(Signal) + Send + Sync + 'static) -> Subscripti
         observe(distributed.clone(), &NSString::from_str("com.apple.screenIsLocked"), Signal::Locked(true)),
         observe(distributed, &NSString::from_str("com.apple.screenIsUnlocked"), Signal::Locked(false)),
     ])
+}
+
+/// 存在期间，电脑不会因为没人操作而睡眠，应用也不会被系统放慢。
+pub struct Awake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+// 只在释放时交还给系统，`NSProcessInfo` 可以在任何线程使用。
+unsafe impl Send for Awake {}
+
+impl Awake {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let reason = NSString::from_str("Transferring files");
+        Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiated, &reason))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
 }
 
 /// 启动时的锁屏状态。读不到时按已锁定处理，避免自动打开。

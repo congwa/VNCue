@@ -94,6 +94,17 @@ pub enum TunnelCommand {
         device: DeviceId,
         offer: String,
     },
+    /// 是否收下对方拖过来的文件。
+    Receive {
+        device: DeviceId,
+        on: bool,
+    },
+    /// 重新显示正在传的卡片。
+    ShowSend,
+    RetrySend,
+    CancelSend,
+    /// 在访达中显示最近收到的文件。
+    ShowReceived,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

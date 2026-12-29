@@ -283,10 +283,12 @@ fn only_allowed_programs_are_shared() {
         last
     };
     r.local(true, &[(3000, "node"), (5432, "postgres")]);
-    assert_eq!(served(&mut r).unwrap(), ["ssh"]);
+    assert_eq!(served(&mut r).unwrap(), ["drop", "ssh"]);
     r.run(TunnelCommand::Allow { device: "d1".into(), port: 3000, program: "node".into(), on: true }).unwrap();
-    assert_eq!(served(&mut r).unwrap(), ["ssh", "port-3000"]);
+    assert_eq!(served(&mut r).unwrap(), ["drop", "ssh", "port-3000"]);
     r.run(TunnelCommand::Share { device: "d1".into(), service: Service::Ssh, on: false }).unwrap();
+    assert_eq!(served(&mut r).unwrap(), ["drop", "port-3000"]);
+    r.run(TunnelCommand::Receive { device: "d1".into(), on: false }).unwrap();
     assert_eq!(served(&mut r).unwrap(), ["port-3000"]);
     // 停止后消失，换成别的程序时提醒一次，不开放。
     r.local(true, &[]);
@@ -568,4 +570,39 @@ fn a_verified_fingerprint_is_enough_without_pairing() {
     // 没有依据时不碰附近的 Mac。
     let r = start(None);
     assert!(r.checks.is_empty() && r.hosts() == ["mac0.local"]);
+}
+
+#[test]
+fn dropped_files_are_offered_shown_and_announced() {
+    use crate::parcel::Ready;
+    let mut r = Rig::paired();
+    let ready = |r: &Rig| r.e.targets(&r.e.snapshot(r.now)).remove(0).ready;
+    assert_eq!(ready(&r), Ready::Offline);
+    let conn = r.connect();
+    r.offers(conn, &[("ssh", Some(Service::Ssh), 52001)]);
+    assert_eq!(ready(&r), Ready::Off, "对方的版本太旧，或关掉了接收");
+    r.acts.clear();
+    r.tunnel(TunnelEvent::Offers {
+        conn,
+        offers: vec![
+            Offer { id: "ssh".into(), service: Some(Service::Ssh), name: "x".into() },
+            Offer { id: "drop".into(), service: None, name: "x".into() },
+        ],
+    });
+    assert_eq!(ready(&r), Ready::Yes);
+    // 不算一项可以访问的服务，也不为它打开入口。
+    assert_eq!(r.device().tunnel.unwrap().offers.len(), 1);
+    assert!(!r.acts.iter().any(|a| matches!(a, TunnelEffect::Listen { ports, .. } if ports.iter().any(|(id, _)| id == "drop"))));
+
+    let menu = |r: &Rig| format!("{:?}", crate::menu::build(&r.e.snapshot(r.now)));
+    r.tunnel(TunnelEvent::Sending { now: Some((PAIR.into(), 46, false)) });
+    assert!(menu(&r).contains("正在传到 Mac mini") && menu(&r).contains("46%") && !menu(&r).contains("RetrySend"));
+    r.tunnel(TunnelEvent::Sending { now: Some((PAIR.into(), 46, true)) });
+    assert!(menu(&r).contains("没能传到 Mac mini") && menu(&r).contains("RetrySend"));
+    r.tunnel(TunnelEvent::Sending { now: None });
+    assert!(!menu(&r).contains("Mac mini\", 46"));
+
+    r.tunnel(TunnelEvent::Received { pair: PAIR.into(), name: "a".into(), count: 1 });
+    r.tunnel(TunnelEvent::Received { pair: "f".repeat(32), name: "a".into(), count: 1 });
+    assert_eq!(r.notices, ["received-d1"]);
 }

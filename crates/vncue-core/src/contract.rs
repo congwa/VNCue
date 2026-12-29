@@ -54,6 +54,7 @@ fn generated() -> String {
         ShareView,
         PortView,
         TunnelView,
+        SendingView,
         PairStep,
         PairError,
         PairingView,

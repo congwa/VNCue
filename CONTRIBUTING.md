@@ -84,6 +84,18 @@ VNCUE_HOME=/path/to/test-home VNCUE_ALLOW_SELF=1 VNCUE_SELFTEST=/path/to/output 
 
 结果在输出目录的 `result.txt`，旁边是各页面的截图。
 
+没有第二台 Mac 时，可以让测试扮演另一台，试隧道和拖文件。它使用临时 sshd 和临时目录，不碰 `~/.ssh` 和真正的“下载”：
+
+```bash
+cargo test -p vncue-app -- --ignored --nocapture stand_in
+```
+
+按它打印的 `VNCUE_HOME` 在另一个终端启动调试构建，菜单里会出现已配对的“替身 Mac”：
+
+```bash
+VNCUE_HOME=/path/printed/above target/debug/vncue-app --background
+```
+
 ## 构建安装包
 
 ```bash

@@ -76,6 +76,8 @@ pub struct Tunnel {
     /// 不开放给对方的系统服务。
     pub hidden: Vec<Service>,
     pub allowed: Vec<AllowedPort>,
+    /// 是否收下对方拖过来的文件。
+    pub receive: bool,
     /// 每项服务上次用的入口端口。
     pub entries: BTreeMap<String, u16>,
 }
@@ -91,6 +93,7 @@ impl Default for Tunnel {
             auto: true,
             hidden: vec![],
             allowed: vec![],
+            receive: true,
             entries: BTreeMap::new(),
         }
     }

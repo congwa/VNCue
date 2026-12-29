@@ -103,6 +103,7 @@ impl Tray {
             locked: AtomicBool::new(false),
         });
         tray.observe(handle);
+        tray.with_button(|button| crate::dropzone::attach(button, MainThreadMarker::from(button)));
         Ok(tray)
     }
 

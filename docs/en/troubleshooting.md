@@ -56,6 +56,18 @@ If VNCue says the fingerprint couldn't be verified, check that Remote Login is o
 
 When you open SSH through the tunnel, Terminal asks about the fingerprint again, because the address is now `127.0.0.1`.
 
+## Dragged files aren't sent
+
+| Message | What to do |
+|---|---|
+| Pair a Mac First | Files travel through the tunnel. Click Pair… on the device page |
+| The other Mac isn't connected | See The tunnel does not connect above |
+| The other Mac isn't accepting files | On that Mac, turn on Receive files dragged from the other Mac under More, or update its VNCue |
+| Can't Write to Downloads | On the other Mac, allow VNCue to use Downloads in System Settings › Privacy & Security › Files & Folders |
+| Can't Read a File | Check that VNCue on this Mac can open the file. Download files that exist only in the cloud first |
+
+Only files and folders from Finder are accepted. Save items from Mail or Photos to Finder first.
+
 ## The shortcut does nothing
 
 Another app may be using it. Choose a different one in Settings.

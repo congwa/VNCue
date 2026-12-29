@@ -93,7 +93,7 @@ fn tunneled() -> Sim {
     send(&mut s, TunnelEvent::Local { local });
     s.cmd(Command::Tunnel { action: TunnelCommand::Allow { device: id(), port: 3000, program: "node".into(), on: true } }).unwrap();
     let offer = |id: &str, service, name: &str| Offer { id: id.into(), service, name: name.into() };
-    let offers = vec![offer("ssh", Some(Service::Ssh), "SSH"), offer("port-8080", None, "java 8080")];
+    let offers = vec![offer("ssh", Some(Service::Ssh), "SSH"), offer("port-8080", None, "java 8080"), offer("drop", None, "drop")];
     send(&mut s, TunnelEvent::Offers { conn, offers });
     send(&mut s, TunnelEvent::Entries { pair, ports: [("ssh".into(), 52001), ("port-8080".into(), 52002)].into() });
     s

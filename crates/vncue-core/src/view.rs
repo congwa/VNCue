@@ -223,6 +223,21 @@ pub struct TunnelView {
     /// 向对方开放的系统服务。
     pub shared: Vec<ShareView>,
     pub ports: Vec<PortView>,
+    /// 是否收下对方拖过来的文件。
+    pub receive: bool,
+    /// 现在可以拖文件给对方。
+    pub accepts: bool,
+}
+
+/// 正在传给另一台的文件。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SendingView {
+    pub name: String,
+    pub percent: u8,
+    /// 停下来了，等用户决定要不要再试。
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +499,7 @@ pub struct Snapshot {
     pub tailnet: TailnetState,
     pub fingerprint: Option<FingerprintView>,
     pub diagnosis: Option<Diagnosis>,
+    pub sending: Option<SendingView>,
 }
 
 pub fn to_ms(micros: u64) -> f64 {

@@ -75,6 +75,21 @@ Every user on the other Mac can reach what you share. Keep this in mind for deve
 
 Screen Sharing, Terminal and shared folders still connect directly when they can. The tunnel is used only when they can't.
 
+### Drag files to the other Mac
+
+1. Drag files or folders from Finder onto the VNCue icon in the menu bar. A card flows out of it.
+2. Slide onto the card and release. Releasing on the icon works too. If you paired several Macs, each has its own row, and the files go to the one you drop on.
+3. When it's done, the other Mac shows a notification and the files are in its Downloads folder.
+
+- A number is added when a name is already taken. Nothing is overwritten.
+- If the connection breaks, the transfer continues from where it stopped once the tunnel is back. After a minute without a connection it stops, and you can click Try Again.
+- When the card has folded away, the menu shows progress and lets you retry or cancel.
+- One batch is sent at a time.
+- The first time a Mac receives files, macOS may ask there whether VNCue can use Downloads. Click Allow.
+- To stop receiving, turn off Receive files dragged from the other Mac under More on the device page.
+
+Both Macs need a version with this feature.
+
 ### When the other Mac's address or name changes
 
 You don't need to do anything. VNCue uses the new IP address and still recognizes a renamed Mac, keeping its settings and pairing. If you added a Mac by IP address, VNCue learns its host name after pairing.

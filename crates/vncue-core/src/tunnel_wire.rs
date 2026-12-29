@@ -12,6 +12,8 @@ pub const MAX_LINE: usize = 64 * 1024;
 pub const MAX_OFFERS: usize = 64;
 /// 控制通道的名称，不会与服务标识重复。
 pub const CONTROL: &str = "control";
+/// 接收拖过来的文件。不对应端口，由 VNCue 自己收下。
+pub const DROP: &str = "drop";
 
 /// 一项可以访问的服务。端口号只在提供它的那台上有意义，不发给对方。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +85,7 @@ pub fn check_offers(offers: Vec<Offer>) -> Vec<Offer> {
         .into_iter()
         .filter(|o| match o.service {
             Some(s) => o.id == system_id(s),
+            None if o.id == DROP => true,
             None => o.id.strip_prefix("port-").and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p != 0 && port_id(p) == o.id),
         })
         .filter_map(|o| Some(Offer { name: check_name(&o.name).ok()?, ..o }))
@@ -196,13 +199,14 @@ mod tests {
             offer("ssh", Some(Service::Ssh), "again"),
             offer("ssh", Some(Service::Files), "wrong"),
             offer("port-3000", None, "node"),
+            offer(DROP, None, "drop"),
             offer("port-03000", None, "odd"),
             offer("port-0", None, "zero"),
             offer("control", None, "x"),
             offer("port-1", None, "a\u{7}"),
         ];
         let ids: Vec<String> = check_offers(list).into_iter().map(|o| o.id).collect();
-        assert_eq!(ids, ["ssh", "port-3000"]);
+        assert_eq!(ids, ["ssh", "port-3000", "drop"]);
     }
 
     #[test]

@@ -133,6 +133,7 @@ export function TunnelSettings({ d }: { d: DeviceView }) {
         {tunnel.offers.map((o) => (
           <Offer key={o.id} device={device} o={o} />
         ))}
+        {tunnel.accepts && <Row icon="export" title={t.sendFiles} note={t.sendFilesNote} />}
         <Row title={t.pairing}>
           <Button type="button" variant="secondary" size="sm" onClick={() => setUnpairing(true)}>
             {t.unpair}
@@ -141,6 +142,9 @@ export function TunnelSettings({ d }: { d: DeviceView }) {
       </Group>
       <h2 className="px-3.5 text-xs text-muted-foreground">{t.sharedWithPeer}</h2>
       <Group>
+        <Row icon="arrow" title={t.receiveFiles} note={t.receiveFilesNote}>
+          <Switch aria-label={t.receiveFiles} checked={tunnel.receive} onCheckedChange={(on) => void run(act({ kind: "receive", device, on }))} />
+        </Row>
         {tunnel.shared.map((s) => (
           <Row key={s.service} icon={icons[s.service]} title={serviceName(lang, s.service)} note={s.available ? undefined : t.turnedOffHere}>
             <Switch aria-label={t.shareNamed(serviceName(lang, s.service))} checked={s.on} onCheckedChange={(on) => void run(act({ kind: "share", device, service: s.service, on }))} />

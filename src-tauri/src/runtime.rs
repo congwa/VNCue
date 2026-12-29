@@ -1,11 +1,13 @@
 //! 后台任务：唯一持有状态机，串行处理全部输入，执行它要求的动作。
 
+use crate::courier::Courier;
 use crate::pairing::{self, Mine, Pairing, Pairings};
+use crate::parcel::Inbox;
 use crate::store::Store;
 use crate::tray::{Tray, on_main};
-use crate::tunnel::{Called, Me, Tunnels, authorized_keys};
+use crate::tunnel::{Called, Me, Tunnels, authorized_keys, downloads};
 use crate::window::Windows;
-use crate::{app_menu, cli_install, shortcut, updater};
+use crate::{app_menu, cli_install, dropzone, shortcut, updater};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,6 +148,7 @@ struct Runtime {
     requests: HashMap<u64, Vec<(String, Service, oneshot::Sender<Reply>)>>,
     probes: Arc<Semaphore>,
     tunnels: Tunnels,
+    courier: Courier,
     pairing: Pairing,
     pairings: Pairings,
     /// 上次看到的本机服务。
@@ -232,8 +235,19 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
     let me = Me { machine: engine.machine().to_owned(), version: facts.version.clone() };
     let tunnels = {
         let send = send.clone();
-        Tunnels::new(me, keys.clone(), grants.clone(), move |event| send(event))
+        Tunnels::new(me, keys.clone(), grants.clone(), Inbox::new(downloads(&dir)), move |event| send(event))
     };
+    let courier = {
+        let handle = handle.clone();
+        Courier::new(tunnels.clone(), move |now| {
+            handle.event(Event::Tunnel { event: TunnelEvent::Sending { now } });
+            on_main(dropzone::changed);
+        })
+    };
+    on_main({
+        let courier = courier.clone();
+        move || dropzone::connect(courier)
+    });
     let host = net::local_host();
     let name = net::computer_name().unwrap_or_else(|| host.trim_end_matches(".local").to_owned());
     if !host.is_empty() {
@@ -261,6 +275,7 @@ pub async fn run(parts: Parts, Receiver(mut rx): Receiver) {
         requests: HashMap::new(),
         probes: Arc::new(Semaphore::new(MAX_PROBES)),
         tunnels,
+        courier,
         pairing,
         pairings: Pairings::default(),
         local: Arc::default(),
@@ -403,6 +418,7 @@ impl Runtime {
     /// 断开隧道，取消还在进行的配对。
     async fn leave(&mut self) {
         self.pairings.stop();
+        self.courier.stop().await;
         self.tunnels.stop().await;
     }
 
@@ -459,6 +475,13 @@ impl Runtime {
             TunnelEffect::Open { service: None, url } => on_main(move || {
                 open::open_entry(&url);
             }),
+            TunnelEffect::ShowSend => on_main(dropzone::reopen),
+            TunnelEffect::RetrySend => self.courier.retry(),
+            TunnelEffect::CancelSend => self.courier.cancel(),
+            TunnelEffect::ShowReceived => {
+                let paths = self.tunnels.received();
+                on_main(move || open::reveal(&paths));
+            }
             other => self.tunnels.execute(other),
         }
     }
@@ -549,6 +572,7 @@ impl Runtime {
         }
         let snapshot = self.engine.snapshot(now());
         self.tray.apply(&snapshot);
+        self.courier.aim(snapshot.facts.lang, self.engine.targets(&snapshot));
         self.publish(snapshot);
     }
 

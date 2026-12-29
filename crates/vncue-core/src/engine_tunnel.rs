@@ -1,9 +1,10 @@
 //! 隧道在引擎里的部分：为每个配对准备现状、执行状态机的结论，以及配对、开放的服务和入口端口。
 
 use super::*;
+use crate::parcel::{Target, targets};
 use crate::prefs::{AllowedPort, Tunnel};
 use crate::tunnel::{Act, ConnId, DownReason, Machine, Now, TunnelProblem, TunnelState};
-use crate::tunnel_wire::{Card, Offer, Served, TUNNEL_PROTOCOL, check_offers, port_id, system_id};
+use crate::tunnel_wire::{Card, DROP, Offer, Served, TUNNEL_PROTOCOL, check_offers, port_id, system_id};
 
 /// 交换信息后，隧道专用密钥要在这段时间内连通，否则撤销。
 const TRIAL_LIMIT: Millis = 120_000;
@@ -47,6 +48,8 @@ pub(super) struct Tunnels {
     entries: HashMap<String, BTreeMap<String, u16>>,
     pub(super) local: LocalServices,
     pairing: HashMap<DeviceId, PairingView>,
+    /// 正在传给哪个配对，传了多少，是不是停下来了。
+    sending: Option<(String, u8, bool)>,
     /// 接口丢了地址或睡眠过，之前经过它的连接都不再可信。
     epochs: HashMap<u32, u64>,
     sleeps: u64,
@@ -176,6 +179,18 @@ impl Engine {
             }
             TunnelEvent::PairFailed { device, error } => self.pair_failed(&device, error),
             TunnelEvent::Trial { device, card } => self.on_trial(device, card, now),
+            TunnelEvent::Sending { now } => self.tunnels.sending = now,
+            TunnelEvent::Received { pair, name, count } => {
+                let Some(id) = self.device_of(&pair).map(|d| d.id.clone()) else { return };
+                let lang = self.facts.lang;
+                let notice = Notice {
+                    id: format!("received-{id}"),
+                    title: lang.received(&self.name(&id), &name, count),
+                    button: lang.t(T::ShowInFinder).into(),
+                    command: Command::Tunnel { action: TunnelCommand::ShowReceived },
+                };
+                self.notify(Cause::Received(id), notice);
+            }
         }
     }
 
@@ -511,6 +526,11 @@ impl Engine {
                 let (_, port) = self.entry(&device, &offer)?;
                 self.effects.push(Effect::Copy(entry_address(port)));
             }
+            TunnelCommand::Receive { device, on } => drop(self.change_tunnel(&device, |t| t.receive = on)?),
+            TunnelCommand::ShowSend => self.effects.push(Effect::Tunnel(TunnelEffect::ShowSend)),
+            TunnelCommand::RetrySend => self.effects.push(Effect::Tunnel(TunnelEffect::RetrySend)),
+            TunnelCommand::CancelSend => self.effects.push(Effect::Tunnel(TunnelEffect::CancelSend)),
+            TunnelCommand::ShowReceived => self.effects.push(Effect::Tunnel(TunnelEffect::ShowReceived)),
         }
         Ok(())
     }
@@ -707,7 +727,8 @@ impl Engine {
         if !up {
             self.tunnels.served.remove(pair);
         }
-        let wanted: Vec<String> = self.tunnels.offers.get(pair).into_iter().flatten().map(|o| o.id.clone()).collect();
+        let wanted: Vec<String> =
+            self.tunnels.offers.get(pair).into_iter().flatten().filter(|o| o.id != DROP).map(|o| o.id.clone()).collect();
         if self.tunnels.wanted.get(pair).map_or(!wanted.is_empty(), |w| *w != wanted) {
             let ports = wanted.iter().map(|id| (id.clone(), tunnel.entries.get(id).copied())).collect();
             self.tunnels.entries.entry(pair.clone()).or_default().retain(|id, _| wanted.contains(id));
@@ -718,6 +739,7 @@ impl Engine {
 
     fn serving(&self, tunnel: &Tunnel) -> Vec<Served> {
         let local = &self.tunnels.local;
+        let files = tunnel.receive.then(|| Served { offer: Offer { id: DROP.into(), service: None, name: DROP.into() }, port: 0 });
         let system = Service::ALL.into_iter().filter(|s| local.on(*s) && !tunnel.hidden.contains(s)).map(|s| Served {
             offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
             port: s.default_port(),
@@ -725,7 +747,7 @@ impl Engine {
         let ports = tunnel.allowed.iter().filter(|a| local.ports.iter().any(|p| p.port == a.port && p.program == a.program)).map(|a| {
             Served { offer: Offer { id: port_id(a.port), service: None, name: format!("{} {}", a.program, a.port) }, port: a.port }
         });
-        system.chain(ports).collect()
+        files.into_iter().chain(system).chain(ports).collect()
     }
 
     /// 允许过的端口被别的程序占用了。
@@ -764,7 +786,8 @@ impl Engine {
             (state, problem) = (TunnelState::Blocked, Some(TunnelProblem::LoginOff));
         }
         let entries = self.tunnels.entries.get(&tunnel.pair);
-        let offers = self.tunnels.offers.get(&tunnel.pair).into_iter().flatten().map(|o| OfferView {
+        let offered = || self.tunnels.offers.get(&tunnel.pair).into_iter().flatten();
+        let offers = offered().filter(|o| o.id != DROP).map(|o| OfferView {
             id: o.id.clone(),
             service: o.service,
             name: o.service.map_or_else(|| o.name.clone(), |s| self.facts.lang.service(s).into()),
@@ -801,7 +824,20 @@ impl Engine {
             offers: offers.collect(),
             shared: shared.collect(),
             ports,
+            receive: tunnel.receive,
+            accepts: offered().any(|o| o.id == DROP),
         })
+    }
+
+    /// 现在可以拖文件传给谁。
+    pub fn targets(&self, s: &Snapshot) -> Vec<Target> {
+        targets(s, |id| Some(self.device(id).ok()?.tunnel.as_ref()?.pair.clone()))
+    }
+
+    pub(super) fn sending_view(&self) -> Option<SendingView> {
+        let (pair, percent, failed) = self.tunnels.sending.clone()?;
+        let id = self.device_of(&pair)?.id.clone();
+        Some(SendingView { name: self.name(&id), percent, failed })
     }
 
     pub(super) fn pairing_view(&self, id: &str) -> Option<PairingView> {
@@ -895,6 +931,16 @@ pub enum TunnelEvent {
         device: Option<DeviceId>,
         card: Card,
     },
+    /// 传文件的进度：配对标识、百分比、是否停下来等用户处理。没有在传时为空。
+    Sending {
+        now: Option<(String, u8, bool)>,
+    },
+    /// 收下了对方拖过来的一批文件。
+    Received {
+        pair: String,
+        name: String,
+        count: usize,
+    },
 }
 
 /// 认出一台 Mac 的依据。
@@ -966,4 +1012,8 @@ pub enum TunnelEffect {
         service: Option<Service>,
         url: String,
     },
+    ShowSend,
+    RetrySend,
+    CancelSend,
+    ShowReceived,
 }

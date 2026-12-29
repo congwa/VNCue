@@ -179,6 +179,8 @@ enum Cause {
     Paired(DeviceId),
     /// 允许过的端口被别的程序占用。
     Port(DeviceId, u16),
+    /// 收到对方拖过来的文件。
+    Received(DeviceId),
 }
 
 /// 一次连接请求。每个请求恰好结束一次，见 [`Engine::finish`]。
@@ -2139,7 +2141,7 @@ impl Engine {
             Cause::Failed(key) => {
                 matches!(self.sessions.get(key), Some(Session::Failed { .. } | Session::Live { failure: Some(_), .. }))
             }
-            Cause::Paired(id) => self.is_paired(id),
+            Cause::Paired(id) | Cause::Received(id) => self.is_paired(id),
             Cause::Port(id, port) => self.port_taken(id, *port),
             Cause::Identity(id) => self.prefs.device(id).is_some_and(|d| self.identity_problem(d, now).is_some()),
         }
@@ -2558,6 +2560,7 @@ impl Engine {
             tailnet: self.tailnet.clone(),
             fingerprint: self.fingerprint.clone(),
             diagnosis: self.watch.as_ref().and_then(|(id, service)| self.diagnose(id, *service, now)),
+            sending: self.sending_view(),
             devices,
         }
     }

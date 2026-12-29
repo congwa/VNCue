@@ -269,7 +269,23 @@ pub fn build(s: &Snapshot) -> Vec<Entry> {
         many => list(s, many),
     };
     out.push(more_item(lang));
+    if let Some(sending) = sending_item(s) {
+        out.splice(0..0, [Entry::Item(sending), Entry::Separator]);
+    }
     out
+}
+
+/// 正在传的文件。卡片收起后从这里看进度、重试和取消。
+fn sending_item(s: &Snapshot) -> Option<Item> {
+    let (lang, sending) = (s.facts.lang, s.sending.as_ref()?);
+    let row = |label, symbol, action| Entry::Item(Item::new(lang.t(label), symbol).run(Command::Tunnel { action }));
+    let mut rows = vec![row(T::ShowProgress, "rectangle.on.rectangle", TunnelCommand::ShowSend)];
+    if sending.failed {
+        rows.push(row(T::TryAgain, "arrow.clockwise", TunnelCommand::RetrySend));
+    }
+    rows.push(row(T::CancelSending, "xmark", TunnelCommand::CancelSend));
+    let badge = Some(format!("{}%", sending.percent));
+    Some(Item::new(lang.sending_to(&sending.name, sending.failed), "arrow.up.circle").badge(badge).open(rows))
 }
 
 fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {

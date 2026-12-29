@@ -11,6 +11,7 @@ pub mod health;
 pub mod ipc;
 pub mod menu;
 pub mod model;
+pub mod parcel;
 pub mod prefs;
 pub mod report;
 pub mod select;
