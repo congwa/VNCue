@@ -40,7 +40,7 @@ const zh = {
     },
     {
       title: ["菜单栏图标", "显示连接状态"],
-      body: "实线：有线。点线：无线。三个点依次亮起：正在识别。闪两下：连接断开。",
+      body: "实线：有线。点线：无线。三个点依次亮起：正在识别。断线闪动：连接断开。",
     },
   ],
   numbers: {
@@ -106,7 +106,7 @@ const en: Content = {
     },
     {
       title: ["The icon shows", "the connection"],
-      body: "Solid line: wired. Dots: wireless. Dots lighting up in turn: identifying the link. Two blinks: disconnected.",
+      body: "Solid line: wired. Dots: wireless. Dots lighting up in turn: identifying the link. Blinking broken line: disconnected.",
     },
   ],
   numbers: {

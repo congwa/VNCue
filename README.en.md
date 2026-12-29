@@ -56,7 +56,7 @@ Click the menu bar icon, then Open Screen Sharing. You can also press <kbd>‚åÉ‚å
 vncue screen
 ```
 
-The menu bar icon shows the connection: a solid line is wired, dots are wireless, dots lighting up in turn mean VNCue is identifying the link, and two blinks mean it disconnected.
+The menu bar icon shows the connection: a solid line is wired, dots are wireless, dots lighting up in turn mean VNCue is identifying the link, and a blinking broken line means it disconnected.
 
 ## Documentation
 

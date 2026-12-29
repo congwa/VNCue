@@ -4,40 +4,35 @@ use std::time::Duration;
 use vncue_core::view::Glyph;
 
 /// 画布 32×22 点，按三倍像素渲染，在普通屏和视网膜屏上都清晰。
-const POINTS: (usize, usize) = (32, 22);
+pub const POINTS: (usize, usize) = (32, 22);
 const SCALE: usize = 3;
 pub const WIDTH: u32 = (POINTS.0 * SCALE) as u32;
 pub const HEIGHT: u32 = (POINTS.1 * SCALE) as u32;
 
-const FRAMES: u32 = 12;
 const STROKE: f32 = 1.6;
 
-/// 一种状态的动画安排。`loops` 为空表示持续到状态改变。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Motion {
-    pub frame: Duration,
-    pub loops: Option<u32>,
+/// 一轮动画的帧数和每帧的时长，所有状态都首尾相接、一直循环。
+/// 系统每换一帧都要重绘菜单栏，所以动作越慢帧率越低。
+fn motion(glyph: Glyph) -> (u32, Duration) {
+    let (frames, ms) = match glyph {
+        Glyph::Opening => (12, 83),
+        Glyph::Identifying => (12, 87),
+        Glyph::Dropped | Glyph::Attention => (14, 100),
+        Glyph::Wired => (17, 100),
+        Glyph::Wireless => (18, 100),
+        Glyph::Offline => (16, 200),
+    };
+    (frames, Duration::from_millis(ms))
 }
 
-/// 静止的状态返回空，不需要计时器。
-pub fn motion(glyph: Glyph) -> Option<Motion> {
-    let of = |ms: u64, loops| Some(Motion { frame: Duration::from_millis(ms / u64::from(FRAMES)), loops });
-    match glyph {
-        Glyph::Identifying => of(1_050, None),
-        Glyph::Opening => of(1_000, None),
-        Glyph::Dropped => of(1_000, Some(2)),
-        Glyph::Attention => of(1_000, Some(3)),
-        Glyph::Wired | Glyph::Wireless | Glyph::Offline => None,
-    }
+pub fn frame(glyph: Glyph) -> Duration {
+    motion(glyph).1
 }
 
-/// 第 `n` 帧，超过设定次数后返回空。
-pub fn frame(glyph: Glyph, n: u32) -> Option<Vec<u8>> {
-    let loops = motion(glyph)?.loops;
-    if loops.is_some_and(|l| n >= l * FRAMES) {
-        return None;
-    }
-    Some(render(glyph, Some((n % FRAMES) as f32 / FRAMES as f32)))
+/// 一轮动画的全部画面，循环播放。
+pub fn cycle(glyph: Glyph) -> Vec<Vec<u8>> {
+    let n = motion(glyph).0;
+    (0..n).map(|i| render(glyph, Some(i as f32 / n as f32))).collect()
 }
 
 pub fn still(glyph: Glyph) -> Vec<u8> {
@@ -86,14 +81,28 @@ const DOTS: [f32; 3] = [9.0, 12.2, 15.4];
 
 fn render(glyph: Glyph, phase: Option<f32>) -> Vec<u8> {
     let mut c = Canvas(vec![0.0; (WIDTH * HEIGHT) as usize]);
-    let base = if glyph == Glyph::Offline { 0.38 } else { 1.0 };
+    let wave = |t: f32| (t * std::f32::consts::TAU).sin();
+    // 离线时整体变淡，动画是缓慢的明暗起伏。
+    let base = if glyph == Glyph::Offline { 0.38 + 0.17 * phase.map_or(0.0, wave) } else { 1.0 };
     c.dot(3.8, 8.0, 2.7, base);
     c.rect((18.6, 3.0, 10.0, 8.0), 2.2, true, base);
     c.line((21.4, 13.6), (25.8, 13.6), base);
     let blink = phase.map_or(1.0, |t| 0.56 + 0.44 * (t * std::f32::consts::TAU).cos());
     match glyph {
-        Glyph::Wired => c.line((8.0, 8.0), (17.8, 8.0), 1.0),
-        Glyph::Wireless => DOTS.iter().for_each(|x| c.dot(*x, 8.0, 1.15, 1.0)),
+        Glyph::Wired => {
+            c.line((8.0, 8.0), (17.8, 8.0), 1.0);
+            // 光点沿着线流向显示器，在两端变小，但始终比线粗。
+            if let Some(t) = phase {
+                c.dot(8.0 + 9.8 * t, 8.0, 1.0 + 1.2 * (t.min(1.0 - t) / 0.2).min(1.0), 1.0);
+            }
+        }
+        Glyph::Wireless => {
+            // 三个点像波浪一样起伏，始终不变淡，与识别中区分开。
+            for (i, x) in DOTS.iter().enumerate() {
+                let lift = phase.map_or(0.0, |t| 1.8 * wave(t - i as f32 * 0.18));
+                c.dot(*x, 8.0 - lift, 1.15, 1.0);
+            }
+        }
         Glyph::Identifying => {
             for (i, x) in DOTS.iter().enumerate() {
                 // 三个点依次亮起；静态时用递增的深浅区别于无线。
@@ -145,11 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn blinking_stops_after_the_set_number_of_times() {
-        let count = |g| (0..1_000).take_while(|n| frame(g, *n).is_some()).count() as u32;
-        assert_eq!(count(Glyph::Dropped), 2 * FRAMES);
-        assert_eq!(count(Glyph::Attention), 3 * FRAMES);
-        assert_eq!(count(Glyph::Identifying), 1_000);
-        assert_eq!(count(Glyph::Wired), 0);
+    fn every_state_keeps_moving() {
+        for glyph in ALL {
+            let cycle = cycle(glyph);
+            let change = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or_default();
+            // 含最后一帧回到第一帧：每一步都有变化，画面不会停住。
+            for (i, a) in cycle.iter().enumerate() {
+                assert!(*a != cycle[(i + 1) % cycle.len()], "{glyph:?} 第 {i} 帧没有变化");
+            }
+            // 幅度足够大，在菜单栏里看得出来。
+            assert!(cycle.iter().any(|f| change(&cycle[0], f) > 40), "{glyph:?}");
+        }
     }
 }
