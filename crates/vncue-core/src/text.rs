@@ -64,7 +64,11 @@ texts! {
     MediaUnknown: "媒体状态未确认", "Media activity unconfirmed";
     FilesReady: "可接收文件", "Accepting files";
     FilesUnavailable: "暂不可接收文件", "File reception unavailable";
-    InUse: "网络已连接", "Network Connected";
+    InUse: "使用中", "In Use";
+    WatchedTitle: "正在控制这台 Mac", "Controlling This Mac";
+    Watching: "控制中", "Active";
+    ViaTunnel: "经隧道连接的 Mac", "A Mac via tunnel";
+    SharingSettings: "共享设置…", "Sharing Settings…";
     HandedOff: "已交给屏幕共享", "Sent to Screen Sharing";
     Offline: "离线", "Offline";
     Identifying: "识别中", "Identifying";
@@ -198,6 +202,21 @@ impl Lang {
             Lang::Zh => format!("{n} 台 Mac 已接好"),
             Lang::En => format!("{n} Macs are connected"),
         }
+    }
+
+    pub fn watched(self, name: &str, link: Option<Link>) -> String {
+        match (self, link) {
+            (Lang::Zh, Some(l)) => format!("{name} 正在通过 {} 控制这台 Mac", self.link(l)),
+            (Lang::Zh, None) => format!("{name} 正在控制这台 Mac"),
+            (Lang::En, Some(l)) => format!("{name} is controlling this Mac over {}", self.link(l)),
+            (Lang::En, None) => format!("{name} is controlling this Mac"),
+        }
+    }
+
+    /// 正在用的线路和延迟，例如“USB 直连 · 0.5 ms”。
+    pub fn live(self, link: Option<Link>, ms: Option<f64>) -> Option<String> {
+        let parts: Vec<String> = link.map(|l| self.link(l).to_owned()).into_iter().chain(ms.map(format_ms)).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     pub fn dropped(self, name: Option<&str>) -> String {
@@ -376,7 +395,12 @@ impl Lang {
 }
 
 pub fn format_ms(ms: f64) -> String {
-    if ms < 1.0 { "<1 ms".into() } else { format!("{} ms", ms.round() as u64) }
+    match ms {
+        ..0.1 => "<0.1 ms".into(),
+        // 插线时常常不到 1 ms，留一位小数才看得出变化。
+        ..9.95 => format!("{ms:.1} ms"),
+        _ => format!("{} ms", ms.round() as u64),
+    }
 }
 
 #[cfg(test)]
@@ -394,7 +418,9 @@ mod tests {
 
     #[test]
     fn latency_reads_naturally() {
-        assert_eq!(format_ms(0.4), "<1 ms");
+        assert_eq!(format_ms(0.04), "<0.1 ms");
+        assert_eq!(format_ms(0.4), "0.4 ms");
+        assert_eq!(format_ms(9.96), "10 ms");
         assert_eq!(format_ms(45.6), "46 ms");
     }
 }

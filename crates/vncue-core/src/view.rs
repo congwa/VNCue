@@ -8,7 +8,7 @@ use crate::text::Lang;
 use crate::tunnel::{TunnelProblem, TunnelState};
 use serde::{Deserialize, Serialize};
 
-/// 菜单栏图标的七种状态。
+/// 菜单栏图标的状态。前七种也表示单台设备的状态，后四种只用在菜单栏。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +21,23 @@ pub enum Glyph {
     #[default]
     Offline,
     Attention,
+    /// 正在控制另一台。
+    UsingWired,
+    UsingWireless,
+    /// 这台正在被控制。
+    WatchedWired,
+    WatchedWireless,
+}
+
+impl Glyph {
+    /// 有人正在使用屏幕共享，图标旁边总是显示延迟。
+    pub fn is_live(self) -> bool {
+        matches!(self, Glyph::UsingWired | Glyph::UsingWireless) || self.is_watched()
+    }
+
+    pub fn is_watched(self) -> bool {
+        matches!(self, Glyph::WatchedWired | Glyph::WatchedWireless)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,11 +385,30 @@ impl DeviceView {
     pub fn label(&self) -> String {
         labeled(&self.config.name, self.alias.as_deref())
     }
+
+    /// 屏幕共享正连着，也没有要先处理的问题。
+    pub fn in_use(&self) -> bool {
+        matches!(self.session, SessionView::Observed { .. }) && matches!(self.glyph, Glyph::Wired | Glyph::Wireless)
+    }
 }
 
 /// 写成“名称 (主机名)”。
 pub fn labeled(name: &str, alias: Option<&str>) -> String {
     alias.map_or_else(|| name.to_owned(), |a| format!("{name} ({a})"))
+}
+
+/// 正在控制这台 Mac 的一台。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerView {
+    /// 认不出是哪台时为它的地址。
+    pub name: String,
+    /// 收藏过的设备。
+    pub device: Option<DeviceId>,
+    pub icon: DeviceIcon,
+    pub link: Option<Link>,
+    pub latency_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -544,6 +580,8 @@ pub struct Snapshot {
     pub searching: bool,
     pub icon: Glyph,
     pub icon_latency_ms: Option<f64>,
+    /// 正在控制这台 Mac 的设备。
+    pub viewers: Vec<ViewerView>,
     pub devices: Vec<DeviceView>,
     pub default_device: Option<DeviceId>,
     pub nearby: Vec<NearbyView>,

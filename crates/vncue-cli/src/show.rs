@@ -32,12 +32,14 @@ fn pad(s: &str, to: usize) -> String {
 
 fn picture(state: Glyph) -> &'static str {
     match state {
-        Glyph::Wired | Glyph::Opening => "●───▭",
-        Glyph::Wireless => "●···▭",
+        Glyph::Wired | Glyph::Opening | Glyph::UsingWired => "●───▭",
+        Glyph::Wireless | Glyph::UsingWireless => "●···▭",
         Glyph::Identifying => "●·· ▭",
         Glyph::Dropped => "●─ ─▭",
         Glyph::Offline => "●   ▭",
         Glyph::Attention => "●  !▭",
+        Glyph::WatchedWired => "▭───●",
+        Glyph::WatchedWireless => "▭···●",
     }
 }
 

@@ -345,7 +345,7 @@ describe("多台设备", () => {
     const card = screen.getByRole("article", { name: "Mac Studio" });
     await user.click(within(card).getByRole("button", { name: "打开" }));
     expect(fake.sent[0]).toMatchObject({ type: "connect", device: "mac-studio" });
-    expect(screen.getAllByText("网络已连接")).toHaveLength(1);
+    expect(screen.getAllByText("使用中")).toHaveLength(1);
     expect(screen.getAllByText("已交给屏幕共享")).toHaveLength(1);
   });
 

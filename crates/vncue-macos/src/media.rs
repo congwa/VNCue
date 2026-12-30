@@ -1,15 +1,10 @@
 //! 仅在查看诊断时取两次系统 UDP 计数，不读取载荷，也不据此改变连接。
-use crate::{net, sessions};
+use crate::{live::endpoint, net, sessions};
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 use tokio::{process::Command, time::timeout};
 use vncue_core::{engine::Spot, view::MediaActivity};
 
 type Counts = BTreeMap<(IpAddr, u16, u32), (u64, u64)>;
-
-fn endpoint(s: &str) -> Option<(IpAddr, u16)> {
-    let (ip, port) = s.rsplit_once(':')?;
-    Some((ip.trim_matches(['[', ']']).split('%').next()?.parse().ok()?, port.parse().ok()?))
-}
 
 /// nettop 每轮先给进程总计，下面才是各端点。只读匹配行，不累加总计。
 fn parse(text: &str, remote: IpAddr) -> Option<[Counts; 2]> {

@@ -62,6 +62,7 @@ fn generated() -> String {
         MediaActivity,
         SendState,
         DeviceView,
+        ViewerView,
         NearbyView,
         Point,
         ServiceCheck,

@@ -16,8 +16,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
+#[path = "engine_live.rs"]
+mod live;
 #[path = "engine_tunnel.rs"]
 mod tunnels;
+pub use live::{Echo, Viewer};
 pub use tunnels::{Proof, Sending, TunnelEffect, TunnelEvent, compatible, entry_address};
 
 /// 接口变化后先等事件合并，再开始探测。
@@ -85,6 +88,7 @@ pub enum Event {
     ObservationFailed,
     Media { device: DeviceId, spot: Spot, activity: Option<MediaActivity> },
     Sessions { seen: Vec<Seen>, app_running: bool },
+    Live { viewers: Option<Vec<Viewer>>, echoes: Vec<Echo> },
     Woke,
     Locked { locked: bool },
     Facts { facts: Box<Facts> },
@@ -186,6 +190,8 @@ enum Cause {
     Port(DeviceId, u16),
     /// 收到对方拖过来的文件。
     Received(DeviceId),
+    /// 这个地址正在控制这台 Mac。
+    Watched(IpAddr),
 }
 
 /// 一次连接请求。每个请求恰好结束一次，见 [`Engine::finish`]。
@@ -397,6 +403,7 @@ pub struct Engine {
     wake: Option<Millis>,
     allow_self: bool,
     tunnels: tunnels::Tunnels,
+    live: live::Live,
 }
 
 impl Engine {
@@ -460,6 +467,7 @@ impl Engine {
             wake: None,
             allow_self: false,
             tunnels: tunnels::Tunnels::default(),
+            live: live::Live::default(),
         }
     }
 
@@ -564,6 +572,7 @@ impl Engine {
                 }
             }
             Event::Sessions { seen, app_running } => self.on_sessions(&seen, app_running, now),
+            Event::Live { viewers, echoes } => self.on_live(viewers, echoes, now),
             Event::Woke => {
                 self.woke_at = Some(now);
                 self.plugs.clear();
@@ -2358,6 +2367,7 @@ impl Engine {
             }
             Cause::Paired(id) | Cause::Received(id) => self.is_paired(id),
             Cause::Port(id, port) => self.port_taken(id, *port),
+            Cause::Watched(remote) => self.watched_by(*remote),
             Cause::Identity(id) => self.prefs.device(id).is_some_and(|d| self.identity_problem(d, now).is_some()),
         }
     }
@@ -2605,7 +2615,7 @@ impl Engine {
     fn device_view(&self, device: &Device, now: Millis) -> DeviceView {
         let key = (device.id.clone(), Service::Screen);
         let policy = self.policy(device);
-        let (routes, reason) = self.routes(device, Service::Screen, now);
+        let (mut routes, reason) = self.routes(device, Service::Screen, now);
         let choice = self.choice(device, Service::Screen, policy, &[], now);
         let session = self.sessions.get(&key).cloned().unwrap_or_default();
         let identity = self.identity(device, now);
@@ -2640,7 +2650,8 @@ impl Engine {
             Session::Live { lost_at: Some(_), .. } => (Primary::Recover, Some(Secondary::ShowReason), Glyph::Dropped),
             Session::Live { path, .. } => {
                 link = Some(path.link);
-                latency = self.latency(path);
+                latency = self.live_latency(path.addr, path.ifindex).or(self.latency(path));
+                routes.iter_mut().filter(|r| r.in_use).for_each(|r| r.latency_ms = latency);
                 (Primary::Return, None, by_link(path.link))
             }
             _ if (identifying
@@ -2809,20 +2820,42 @@ impl Engine {
         })
     }
 
+    /// 菜单栏图标和它旁边的延迟。正在被控制最要紧，其次是正在做的事，没有时才看默认设备。
+    fn icon(&self, devices: &[DeviceView], viewers: &[ViewerView]) -> (Glyph, Option<f64>) {
+        let wired = |link: Option<Link>| link.is_some_and(Link::is_wired);
+        if let Some(v) = viewers.first() {
+            return (if wired(v.link) { Glyph::WatchedWired } else { Glyph::WatchedWireless }, v.latency_ms);
+        }
+        let main = devices.iter().find(|d| d.is_default);
+        let latency = main.and_then(|d| d.latency_ms);
+        if self.access == Access::Denied {
+            return (Glyph::Attention, latency);
+        }
+        let any = |glyph: Glyph| devices.iter().any(|d| d.glyph == glyph);
+        if any(Glyph::Opening) {
+            return (Glyph::Opening, latency);
+        }
+        if let Some(d) = devices.iter().find(|d| d.in_use()) {
+            return (if wired(d.link) { Glyph::UsingWired } else { Glyph::UsingWireless }, d.latency_ms);
+        }
+        let glyph = if any(Glyph::Identifying) { Glyph::Identifying } else { main.map(|d| d.glyph).unwrap_or_default() };
+        (glyph, latency)
+    }
+
     pub fn snapshot(&self, now: Millis) -> Snapshot {
         let mut devices: Vec<DeviceView> = self.prefs.devices.iter().map(|d| self.device_view(d, now)).collect();
         // 默认设备在前，离线的（包括离线的默认设备）在后，其余保持收藏顺序。
         devices.sort_by_key(|d| (d.glyph == Glyph::Offline && !matches!(d.primary, Primary::OpenWhenWired { .. }), !d.is_default));
-        let main = devices.iter().find(|d| d.is_default);
-        let busy = [Glyph::Opening, Glyph::Identifying].into_iter().find(|g| devices.iter().any(|d| d.glyph == *g));
-        let icon = if self.access == Access::Denied { Glyph::Attention } else { busy.or(main.map(|d| d.glyph)).unwrap_or_default() };
+        let viewers = self.viewers();
+        let (icon, icon_latency_ms) = self.icon(&devices, &viewers);
         Snapshot {
             version: self.version,
             now,
             access: self.access,
             searching: self.browsing && self.access != Access::Denied,
             icon,
-            icon_latency_ms: main.and_then(|d| d.latency_ms),
+            icon_latency_ms,
+            viewers,
             default_device: self.prefs.default_device.clone(),
             nearby: self.nearby(),
             settings: self.prefs.settings.clone(),

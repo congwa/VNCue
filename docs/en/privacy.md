@@ -6,9 +6,12 @@ VNCue has no accounts and no analytics. It uploads nothing.
 
 Screen diagnostics use nettop locally to sample UDP endpoints and byte counters for avconferenced. VNCue matches these to the observed connection without reading screen content or packet payloads. Default reports omit full addresses. Full reports and local diagnostic commands can show both endpoints.
 
+VNCue also uses nettop locally to read Screen Sharing's TCP connections: the other Mac's address, the interface, byte counts and round-trip time. This shows who is controlling this Mac and the live latency. It is read only while Screen Sharing is in use and is not saved. Screen content is not read.
+
 ## Network access
 
 - **Local network**: finds Macs that offer Screen Sharing, Remote Login or File Sharing, and tests whether your saved Macs can be reached. It does not scan address ranges.
+- **The Mac you are connected to**: while you control a Mac or are being controlled, VNCue sends it a few small packets every two seconds, the same kind the system `ping` sends, to measure latency. This stops when you disconnect.
 - **Tailscale**: if it is installed and connected, VNCue asks the Tailscale app on this Mac for node status and finds your saved Macs by name. The query stays on this Mac.
 - **Nearby Macs**: when a Mac you paired, or whose fingerprint was saved, can't be found, VNCue checks the host keys of nearby Macs that have Remote Login on, in case it was renamed. It does not log in.
 - **Macs you connect to**: if a Mac isn't paired, VNCue reads and records its SSH fingerprint the first time you connect. For a Mac known only by IP address, it checks again when you connect. It does not log in.

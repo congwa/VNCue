@@ -6,6 +6,7 @@ pub mod clock;
 pub mod dnssd;
 pub mod keyscan;
 pub mod listeners;
+pub mod live;
 pub mod login;
 pub mod media;
 pub mod net;

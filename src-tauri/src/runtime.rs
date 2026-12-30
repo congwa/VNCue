@@ -10,6 +10,7 @@ use crate::window::Windows;
 use crate::{app_menu, cli_install, dropzone, shortcut, updater};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::AppHandle;
 use tauri::ipc::Channel;
@@ -24,10 +25,12 @@ use vncue_core::view::{Access, Facts, FailReason, LocalServices, Push, PushBody,
 use vncue_keys::authorized_keys::AuthorizedKeys;
 use vncue_keys::tunnel_keys::TunnelKeys;
 use vncue_macos::{
-    clock, dnssd::Discovery, keyscan, listeners, login, net, notify::Notifier, open, pair_ssh, power, probe, sessions, tailscale,
+    clock, dnssd::Discovery, keyscan, listeners, live, login, net, notify::Notifier, open, pair_ssh, power, probe, sessions, tailscale,
 };
 
 const OBSERVE: Duration = Duration::from_secs(3);
+/// 正在使用屏幕共享时，隔这么久更新一次延迟。
+const LIVE: Duration = Duration::from_secs(2);
 /// 刚启动时，命令行最多等这么久让线路测出结论。
 const CLI_SETTLE: Millis = 4_000;
 const MAX_PROBES: usize = 16;
@@ -166,6 +169,8 @@ struct Runtime {
     courier: Courier,
     pairing: Pairing,
     pairings: Pairings,
+    /// 正在读取连接和延迟，读完才开始下一次。
+    reading: Arc<AtomicBool>,
     /// 上次看到的本机服务。
     local: Arc<std::sync::Mutex<Option<LocalServices>>>,
 }
@@ -294,6 +299,7 @@ pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
         courier,
         pairing,
         pairings: Pairings::default(),
+        reading: Arc::default(),
         local: Arc::default(),
     };
     rt.windows.set_theme(settings.appearance);
@@ -319,6 +325,7 @@ pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
     updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut observe = tokio::time::interval(OBSERVE);
     observe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut looked = tokio::time::Instant::now();
     loop {
         let wake = rt.engine.next_wake().map(|at| Duration::from_millis(at.saturating_sub(now()).max(1)));
         let sharing = rt.engine.wants_local();
@@ -355,6 +362,12 @@ pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
                 }
             }
             () = sleep(wake) => rt.engine.handle(Event::Tick, now()),
+            () = tokio::time::sleep_until(looked + if rt.engine.is_live() { LIVE } else { OBSERVE }) => {
+                looked = tokio::time::Instant::now();
+                rt.look_live();
+                // 状态没有变，读到的结果会作为事件回来。
+                continue;
+            }
             _ = observe.tick(), if watching || sharing => {
                 if watching {
                     rt.observe();
@@ -536,6 +549,20 @@ impl Runtime {
             }
             other => self.tunnels.execute(other),
         }
+    }
+
+    /// 看看有没有人在控制这台 Mac，并更新正在用的连接的延迟。都没有时只查一下进程，不做别的。
+    fn look_live(&self) {
+        let (targets, serving) = (self.engine.live_targets(), live::serving());
+        if targets.is_empty() && !serving && !self.engine.is_live() || self.reading.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (handle, reading, may_ping) = (self.handle.clone(), self.reading.clone(), self.engine.may_ping());
+        tokio::spawn(async move {
+            let live::Reading { viewers, echoes } = live::read(targets, serving, may_ping).await;
+            reading.store(false, Ordering::Release);
+            handle.event(Event::Live { viewers, echoes });
+        });
     }
 
     fn observe(&mut self) {

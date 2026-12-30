@@ -185,7 +185,7 @@ const zh = {
   terminal: "终端",
   copyOnly: "只复制命令",
   iconAnimation: "图标动画",
-  menuBarLatency: "菜单栏显示延迟",
+  menuBarLatency: "平时也在菜单栏显示延迟",
   notifyChanges: "线路变化时提醒",
   language: "语言",
   followSystem: "跟随系统",
@@ -344,7 +344,7 @@ const en: Texts = {
   terminal: "Terminal",
   copyOnly: "Copy command only",
   iconAnimation: "Animate icon",
-  menuBarLatency: "Show latency in menu bar",
+  menuBarLatency: "Always show latency in menu bar",
   notifyChanges: "Notify when routes change",
   language: "Language",
   followSystem: "System",
@@ -488,4 +488,5 @@ export function policyName(lang: Lang, policy: RoutePolicy): string {
   return linkName(lang, policy.link);
 }
 
-export const formatMs = (ms: number) => (ms < 1 ? "<1 ms" : `${Math.round(ms)} ms`);
+/** 与 text.rs 的 `format_ms` 一致。 */
+export const formatMs = (ms: number) => (ms < 0.1 ? "<0.1 ms" : ms < 9.95 ? `${ms.toFixed(1)} ms` : `${Math.round(ms)} ms`);

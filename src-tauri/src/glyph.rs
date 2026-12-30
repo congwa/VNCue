@@ -21,6 +21,9 @@ fn motion(glyph: Glyph) -> (u32, Duration) {
         Glyph::Wired => (17, 100),
         Glyph::Wireless => (18, 100),
         Glyph::Offline => (16, 200),
+        // 光标走一圈的时间里，光点来回两趟、或起伏四次，首尾正好接上。
+        Glyph::UsingWired | Glyph::WatchedWired => (32, 100),
+        Glyph::UsingWireless | Glyph::WatchedWireless => (36, 100),
     };
     (frames, Duration::from_millis(ms))
 }
@@ -55,6 +58,21 @@ impl Canvas {
         }
     }
 
+    /// 挖空，露出下面的底色。
+    fn cut(&mut self, distance: impl Fn(f32, f32) -> f32) {
+        let mut hole = Canvas(vec![0.0; self.0.len()]);
+        hole.fill(1.0, distance);
+        self.0.iter_mut().zip(hole.0).for_each(|(a, h)| *a *= 1.0 - h);
+    }
+
+    /// 亮着的显示器，里面有一个光标。`at` 是光标尖的位置，相对显示器左上角。
+    fn lit(&mut self, left: f32, at: (f32, f32)) {
+        self.rect((left - STROKE / 2.0, 3.0 - STROKE / 2.0, 10.0 + STROKE, 8.0 + STROKE), 2.2 + STROKE / 2.0, false, 1.0);
+        self.line((left + 2.8, 13.6), (left + 7.2, 13.6), 1.0);
+        let (x0, y0) = (left + at.0, 3.0 + at.1);
+        self.cut(|x, y| polygon(&POINTER, x - x0, y - y0) - 0.25);
+    }
+
     fn dot(&mut self, cx: f32, cy: f32, r: f32, opacity: f32) {
         self.fill(opacity, |x, y| (x - cx).hypot(y - cy) - r);
     }
@@ -78,8 +96,73 @@ impl Canvas {
 }
 
 const DOTS: [f32; 3] = [9.0, 12.2, 15.4];
+/// 光标的轮廓，尖在原点。
+const POINTER: [(f32, f32); 4] = [(0.0, 0.0), (0.0, 4.7), (1.3, 3.5), (3.3, 3.5)];
+
+/// 到多边形边缘的有符号距离，内部为负。
+fn polygon(points: &[(f32, f32)], x: f32, y: f32) -> f32 {
+    let (mut best, mut inside) = (f32::MAX, false);
+    for (i, a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((x - a.0) * dx + (y - a.1) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+        best = best.min((x - a.0 - t * dx).hypot(y - a.1 - t * dy));
+        if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / dy * dx {
+            inside = !inside;
+        }
+    }
+    if inside { -best } else { best }
+}
+
+/// 光标依次停在三处，中间平滑移动。
+fn roam(t: f32) -> (f32, f32) {
+    const STOPS: [(f32, f32); 3] = [(2.3, 0.7), (5.2, 1.9), (3.0, 2.5)];
+    let at = t.rem_euclid(1.0) * 3.0;
+    let (i, t) = (at as usize % 3, at.fract());
+    // 前四成时间停着。
+    let t = ((t - 0.4) / 0.6).max(0.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    let (a, b) = (STOPS[i], STOPS[(i + 1) % 3]);
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+/// 正在使用屏幕共享。左边是这台 Mac，亮着的一端是被控制的一端。
+fn render_live(glyph: Glyph, phase: Option<f32>) -> Canvas {
+    let mut c = Canvas(vec![0.0; (WIDTH * HEIGHT) as usize]);
+    let watched = glyph.is_watched();
+    let pointer = roam(phase.unwrap_or(0.0));
+    // 被控时左右相反，连线随显示器平移。
+    let (screen, dot, line) = if watched { (1.4, 26.2, (12.2, 22.0)) } else { (18.6, 3.8, (8.0, 17.8)) };
+    c.lit(screen, pointer);
+    c.dot(dot, 8.0, 2.7, 1.0);
+    if matches!(glyph, Glyph::UsingWired | Glyph::WatchedWired) {
+        c.line((line.0, 8.0), (line.1, 8.0), 1.0);
+        let middle = (line.0 + line.1) / 2.0;
+        let (x, r) = match phase {
+            None => (middle, 2.2),
+            // 从对方流向这台。
+            Some(t) if watched => {
+                let t = (t * 3.0).fract();
+                (line.1 - 9.8 * t, 1.0 + 1.2 * (t.min(1.0 - t) / 0.2).min(1.0))
+            }
+            Some(t) => (middle - 3.5 * (t * 2.0 * std::f32::consts::TAU).cos(), 2.2),
+        };
+        c.dot(x, 8.0, r, 1.0);
+    } else {
+        for (i, x) in DOTS.iter().enumerate() {
+            let lift = phase.map_or(0.0, |t| 1.8 * ((t * 4.0 - i as f32 * 0.18) * std::f32::consts::TAU).sin());
+            c.dot(if watched { 30.0 - x } else { *x }, 8.0 - lift, 1.15, 1.0);
+        }
+    }
+    c
+}
 
 fn render(glyph: Glyph, phase: Option<f32>) -> Vec<u8> {
+    let c = if glyph.is_live() { render_live(glyph, phase) } else { render_state(glyph, phase) };
+    c.0.iter().flat_map(|a| [0, 0, 0, (a * 255.0).round() as u8]).collect()
+}
+
+fn render_state(glyph: Glyph, phase: Option<f32>) -> Canvas {
     let mut c = Canvas(vec![0.0; (WIDTH * HEIGHT) as usize]);
     let wave = |t: f32| (t * std::f32::consts::TAU).sin();
     // 离线时整体变淡，动画是缓慢的明暗起伏。
@@ -129,17 +212,28 @@ fn render(glyph: Glyph, phase: Option<f32>) -> Vec<u8> {
             c.line((23.6, 5.1), (23.6, 7.2), blink);
             c.dot(23.6, 9.1, 0.85, blink);
         }
-        Glyph::Offline => {}
+        _ => {}
     }
-    c.0.iter().flat_map(|a| [0, 0, 0, (a * 255.0).round() as u8]).collect()
+    c
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL: [Glyph; 7] =
-        [Glyph::Wired, Glyph::Wireless, Glyph::Identifying, Glyph::Opening, Glyph::Dropped, Glyph::Offline, Glyph::Attention];
+    const ALL: [Glyph; 11] = [
+        Glyph::Wired,
+        Glyph::Wireless,
+        Glyph::Identifying,
+        Glyph::Opening,
+        Glyph::Dropped,
+        Glyph::Offline,
+        Glyph::Attention,
+        Glyph::UsingWired,
+        Glyph::UsingWireless,
+        Glyph::WatchedWired,
+        Glyph::WatchedWireless,
+    ];
 
     #[test]
     fn every_state_is_distinct_without_motion() {
