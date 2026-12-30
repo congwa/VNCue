@@ -2,14 +2,6 @@
 
 export const shared = {
   "en": {
-    "continueOn": {
-      "ethernet": "Continue on Ethernet",
-      "other": "Continue on Other Network",
-      "tailscale": "Continue on Tailscale",
-      "thunderbolt": "Continue on Thunderbolt Bridge",
-      "usb": "Continue on USB Direct",
-      "wifi": "Continue on Wi‑Fi"
-    },
     "failures": {
       "files": {
         "appFailed": "Shared Folders didn’t open",
@@ -147,14 +139,6 @@ export const shared = {
     }
   },
   "zh": {
-    "continueOn": {
-      "ethernet": "用 有线网 继续",
-      "other": "用 其他网络 继续",
-      "tailscale": "用 Tailscale 继续",
-      "thunderbolt": "用 雷雳网桥 继续",
-      "usb": "用 USB 直连 继续",
-      "wifi": "用 Wi‑Fi 继续"
-    },
     "failures": {
       "files": {
         "appFailed": "共享文件夹没有打开",

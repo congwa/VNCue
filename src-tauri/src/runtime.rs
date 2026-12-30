@@ -865,7 +865,7 @@ impl Runtime {
         if let Some(spot) = target {
             tokio::spawn(async move {
                 if let Reply::Diagnosis { media, .. } = &mut result {
-                    *media = vncue_macos::media::sample(&spot).await;
+                    *media = vncue_macos::media::sample(&spot).await.map(Box::new);
                 }
                 let _ = reply.send(result);
             });

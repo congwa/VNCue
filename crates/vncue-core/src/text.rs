@@ -155,13 +155,6 @@ impl Lang {
         }
     }
 
-    pub fn continue_on(self, link: Link) -> String {
-        match self {
-            Lang::Zh => format!("用 {} 继续", self.link(link)),
-            Lang::En => format!("Continue on {}", self.link(link)),
-        }
-    }
-
     pub fn update_to(self, version: &str) -> String {
         match self {
             Lang::Zh => format!("更新到 {version}"),

@@ -70,7 +70,7 @@ pub enum Reply {
         #[serde(default)]
         session: crate::view::SessionView,
         #[serde(default)]
-        media: Option<crate::view::MediaActivity>,
+        media: Option<Box<crate::view::MediaActivity>>,
         device: String,
         checks: Vec<Check>,
         reason: String,

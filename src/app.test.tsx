@@ -390,11 +390,13 @@ describe("诊断与导出", () => {
     expect(await screen.findByText("SSH 指纹变了")).toBeTruthy();
   });
 
-  it("说明问题并建议改用 SSH", async () => {
+  it("屏幕直连失败只重试屏幕，不建议改用 SSH", async () => {
     const { user, fake } = await open("failed");
     await user.click(button("诊断"));
-    await user.click(await screen.findByRole("button", { name: "改用 SSH" }));
-    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "ssh" });
+    const retry = await screen.findByRole("button", { name: "再试一次" });
+    expect(screen.queryByRole("button", { name: "改用 SSH" })).toBeNull();
+    await user.click(retry);
+    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "screen" });
   });
 
   it("导出前预览，默认不含地址和名称", async () => {

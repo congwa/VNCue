@@ -742,3 +742,39 @@ fn old_screen_offers_and_alternate_forwarding_commands_are_ignored() {
     assert_eq!(t.offers[0].service, Some(Service::Files));
     assert!(t.shared.iter().all(|s| s.service != Service::Screen));
 }
+
+#[test]
+fn legacy_preferences_keep_pair_and_unrelated_entries() {
+    let mut prefs = Rig::paired().e.prefs().clone();
+    let t = prefs.devices[0].tunnel.as_mut().unwrap();
+    t.hidden = vec![Service::Screen, Service::Ssh];
+    t.entries = [("screen".into(), 51000), ("port-5902".into(), 51001), ("files".into(), 51002)].into();
+    for port in [5900, 5901, 5902, 3000] {
+        t.allowed.push(AllowedPort { port, program: "node".into() });
+    }
+    let loaded = Prefs::parse(&prefs.to_text()).unwrap();
+    let tunnel = loaded.devices[0].tunnel.as_ref().unwrap();
+    assert_eq!(tunnel.pair, PAIR);
+    assert_eq!(tunnel.hidden, [Service::Ssh]);
+    assert_eq!(tunnel.entries, [("files".into(), 51002)].into());
+    assert_eq!(tunnel.allowed, [AllowedPort { port: 3000, program: "node".into() }]);
+}
+#[test]
+fn rfb_discovery_withdraws_only_the_matching_custom_port() {
+    let mut r = Rig::paired();
+    let conn = r.connect();
+    r.offers(conn, &[("port-6012", None, 53000), ("ssh", Some(Service::Ssh), 53001), ("drop", None, 0)]);
+    r.acts.clear();
+    let mut record = ssh_record();
+    record.key.service = Service::Screen;
+    record.port = 6012;
+    r.send(Event::Found { record });
+    let t = r.device().tunnel.unwrap();
+    assert!(t.accepts);
+    assert_eq!(t.offers.len(), 1);
+    assert_eq!(t.offers[0].service, Some(Service::Ssh));
+    assert!(r.acts.iter().any(|e| matches!(e,TunnelEffect::Listen{ports,..} if ports.len()==1 && ports[0].0=="ssh")));
+    assert!(r.run(TunnelCommand::Open { device: "d1".into(), offer: "port-6012".into() }).is_err());
+    r.local(true, &[(6012, "screensharingd"), (5900, "node"), (5173, "node")]);
+    assert!(r.device().tunnel.unwrap().ports.iter().all(|p| p.port == 5173));
+}

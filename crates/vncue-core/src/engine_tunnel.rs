@@ -778,11 +778,24 @@ impl Engine {
             })
     }
 
+    // 旧端可能把非标准 RFB 端口当作普通服务。对端稍后才发出 Bonjour
+    // 记录时也要重算，撤掉已建立的入口，保留同一条隧道上的其他流。
+    fn peer_offer(&self, device: &Device, offer: &Offer) -> bool {
+        let Some(port) = offer.id.strip_prefix("port-").and_then(|s| s.parse::<u16>().ok()) else {
+            return true;
+        };
+        !self.records.values().any(|r| r.key.service == Service::Screen && r.port == port && device.knows_host(&r.host))
+    }
+
     fn entry(&self, id: &str, offer: &str) -> Result<(Offer, u16), CommandError> {
-        let pair = &self.device(id)?.tunnel.as_ref().ok_or(CommandError::NotAllowed)?.pair;
+        let device = self.device(id)?;
+        let pair = &device.tunnel.as_ref().ok_or(CommandError::NotAllowed)?.pair;
         let port = self.tunnels.entries.get(pair).and_then(|e| e.get(offer)).copied();
         let offer = self.tunnels.offers.get(pair).and_then(|o| o.iter().find(|o| o.id == offer)).cloned();
-        offer.filter(|o| entry_id(&o.id)).zip(port.filter(|p| forward_port(*p))).ok_or(CommandError::NoAddress)
+        offer
+            .filter(|o| entry_id(&o.id) && self.peer_offer(device, o))
+            .zip(port.filter(|p| forward_port(*p)))
+            .ok_or(CommandError::NoAddress)
     }
 
     /// 用系统应用打开入口，与直连时用同样的用户名和共享文件夹。
@@ -892,11 +905,11 @@ impl Engine {
             }
             return;
         }
-        self.sync_services(tunnel, used.is_some());
+        self.sync_services(device, tunnel, used.is_some());
     }
 
     /// 自己开放什么、为对方的服务监听哪些入口，变了才通知执行层。
-    fn sync_services(&mut self, tunnel: &Tunnel, up: bool) {
+    fn sync_services(&mut self, device: Option<&Device>, tunnel: &Tunnel, up: bool) {
         let pair = &tunnel.pair;
         if !up {
             self.tunnels.offers.remove(pair);
@@ -909,8 +922,15 @@ impl Engine {
             }
             self.effects.push(Effect::Tunnel(TunnelEffect::Serve { pair: pair.clone(), served }));
         }
-        let wanted: Vec<String> =
-            self.tunnels.offers.get(pair).into_iter().flatten().filter(|o| o.id != DROP).map(|o| o.id.clone()).collect();
+        let wanted: Vec<String> = self
+            .tunnels
+            .offers
+            .get(pair)
+            .into_iter()
+            .flatten()
+            .filter(|o| entry_id(&o.id) && device.is_none_or(|d| self.peer_offer(d, o)))
+            .map(|o| o.id.clone())
+            .collect();
         if self.tunnels.wanted.get(pair).map_or(!wanted.is_empty(), |w| *w != wanted) {
             let ports = wanted.iter().map(|id| (id.clone(), tunnel.entries.get(id).copied())).collect();
             self.tunnels.entries.entry(pair.clone()).or_default().retain(|id, _| wanted.contains(id));
@@ -922,10 +942,13 @@ impl Engine {
     fn serving(&self, tunnel: &Tunnel) -> Vec<Served> {
         let local = &self.tunnels.local;
         let files = tunnel.receive.then(|| Served { offer: Offer { id: DROP.into(), service: None, name: DROP.into() }, port: 0 });
-        let system = FORWARDED.into_iter().filter(|s| local.on(*s) && !tunnel.hidden.contains(s)).map(|s| Served {
-            offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
-            port: s.default_port(),
-        });
+        let system = FORWARDED
+            .into_iter()
+            .filter(|s| local.on(*s) && self.forwardable(s.default_port()) && !tunnel.hidden.contains(s))
+            .map(|s| Served {
+                offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
+                port: s.default_port(),
+            });
         let mut seen = HashSet::new();
         let open = |p: &&LocalPort| {
             let allowed = tunnel.allowed.iter().any(|a| a.port == p.port && a.program == p.program);
@@ -973,7 +996,7 @@ impl Engine {
         }
         let entries = self.tunnels.entries.get(&tunnel.pair);
         let offered = || self.tunnels.offers.get(&tunnel.pair).into_iter().flatten();
-        let offers = offered().filter(|o| o.id != DROP).map(|o| OfferView {
+        let offers = offered().filter(|o| entry_id(&o.id) && self.peer_offer(device, o)).map(|o| OfferView {
             id: o.id.clone(),
             service: o.service,
             name: o.service.map_or_else(|| o.name.clone(), |s| self.facts.lang.service(s).into()),

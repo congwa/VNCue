@@ -344,7 +344,7 @@ pub struct Engine {
     records: BTreeMap<RecordKey, Record>,
     host_addrs: BTreeMap<String, BTreeSet<(u32, IpAddr)>>,
     health: HashMap<Path, Health>,
-    inflight: HashSet<(Path, bool)>,
+    inflight: HashSet<Path>,
     probe_after: Millis,
     sessions: HashMap<Key, Session>,
     current: HashMap<Key, Path>,
@@ -994,7 +994,7 @@ impl Engine {
             self.ifaces.values().any(|i| i.usable() && i.link != Link::Tailscale && policy.allows(i.link))
                 && !self.paths(device, service).iter().any(|p| policy.allows(p.link))
         });
-        let tail = self.tailnet_pending(device, now).filter(|_| policy.allows(Link::Tailscale));
+        let tail = self.tailnet_pending(device, now).filter(|_| service != Service::Screen && policy.allows(Link::Tailscale));
         lan.max(tail)
     }
 
@@ -1021,7 +1021,7 @@ impl Engine {
             // 接口变了，此前在它上面测得的结果全部作废。
             self.iface_gen.insert(index, self.generation);
             self.health.retain(|p, _| p.ifindex != index);
-            self.inflight.retain(|(p, _)| p.ifindex != index);
+            self.inflight.retain(|p| p.ifindex != index);
             let kept = |i: &Iface| new.is_some_and(|n| n.usable() && n.link == i.link && i.addrs.is_subset(&n.addrs));
             if old.is_some_and(|i| !kept(i)) {
                 self.tunnels.iface_lost(index);
@@ -1178,7 +1178,7 @@ impl Engine {
     fn choice(&self, device: &Device, service: Service, policy: RoutePolicy, except: &[Path], now: Millis) -> Choice {
         let paths: Vec<Path> = self.paths(device, service).into_iter().filter(|p| !except.contains(p)).collect();
         let current = self.current.get(&(device.id.clone(), service));
-        let pending = self.identifying(device, now).is_some() || self.discovering(device, service, policy, now).is_some();
+        let pending = self.wired_priority(device, policy, now).is_some() || self.discovering(device, service, policy, now).is_some();
         select::choose(&paths, &self.health, policy, current, pending)
     }
 
@@ -1197,7 +1197,9 @@ impl Engine {
         } else {
             (generation, None)
         };
-        self.inflight.remove(&(path.clone(), verify));
+        if !verify {
+            self.inflight.remove(&path);
+        }
         // 接口已经变过，迟到的结果不能恢复旧线路。
         if self.iface_gen.get(&path.ifindex).copied().unwrap_or(0) != generation {
             return;
@@ -1255,6 +1257,15 @@ impl Engine {
         let device = self.device(id)?.clone();
         let key = (device.id.clone(), service);
         let policy = self.via_policy(&device, via);
+        if service == Service::Screen
+            && matches!(via, Via::Wired | Via::WhenWired)
+            && let RoutePolicy::Only(link) = self.policy(&device)
+            && !link.is_wired()
+        {
+            let request = self.new_request(source, via, now);
+            self.finish(request.id, Err(FailReason::ChosenDown));
+            return Ok(Ack::Started(request.id));
+        }
         // 同一设备、同一服务进行中的请求合并，快速连点只交接一次。正在用的线路不合要求时另起一个。
         match self.sessions.get_mut(&key) {
             Some(Session::Recovering { request: Some(request), .. }) => return Ok(Ack::Started(request.id)),
@@ -1337,8 +1348,12 @@ impl Engine {
         self.advance(&device, service, request, vec![], now);
     }
 
+    fn wired_priority(&self, device: &Device, policy: RoutePolicy, now: Millis) -> Option<Millis> {
+        self.identifying(device, now).filter(|_| [Link::Usb, Link::Thunderbolt, Link::Ethernet].into_iter().any(|l| policy.allows(l)))
+    }
+
     fn preparing_screen(&self, device: &Device, policy: RoutePolicy) -> bool {
-        self.plugs.iter().any(|p| p.genuine && self.usable_iface(p.ifindex).is_some_and(|i| policy.allows(i.link)))
+        self.plugs.iter().any(|p| p.genuine && self.ifaces.get(&p.ifindex).is_some_and(|i| i.active && policy.allows(i.link)))
             || self
                 .all_paths(device, Service::Screen)
                 .iter()
@@ -1348,7 +1363,10 @@ impl Engine {
     fn via_policy(&self, device: &Device, via: Via) -> RoutePolicy {
         match via {
             Via::Best => self.policy(device),
-            Via::Wired | Via::WhenWired => RoutePolicy::WiredOnly,
+            Via::Wired | Via::WhenWired => match self.policy(device) {
+                RoutePolicy::Only(link) if link.is_wired() => RoutePolicy::Only(link),
+                _ => RoutePolicy::WiredOnly,
+            },
             Via::Once(link) => RoutePolicy::Only(link),
         }
     }
@@ -1358,7 +1376,7 @@ impl Engine {
         let key = (device.id.clone(), service);
         let policy = self.via_policy(device, request.via);
         let choice = self.choice(device, service, policy, &tried, now);
-        let wire = self.identifying(device, now).filter(|_| policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
+        let wire = self.wired_priority(device, policy, now);
         let on_wire = choice.path.as_ref().is_some_and(|p| p.link.is_wired());
         if service == Service::Screen && request.via != Via::WhenWired {
             let deadline = request.at + RECOVERY_LIMIT;
@@ -1428,7 +1446,6 @@ impl Engine {
         let by = *request.by.get_or_insert(limit);
         self.arm(by);
         let generation = self.path_gen(&path);
-        self.inflight.insert((path.clone(), true));
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         self.effects.push(Effect::Probe { path: path.clone(), generation: ticket, verify: true });
@@ -1670,6 +1687,9 @@ impl Engine {
                 let failure = (!self.policy(device).allows(path.link)).then_some((FailReason::RouteMismatch, now));
                 self.sessions.insert(key, Session::Live { path, observed: true, since: now, lost_at: None, noted: false, failure });
                 continue;
+            }
+            if self.media.as_ref().is_some_and(|(id, ..)| id == &device.id) {
+                self.media = None;
             }
             match self.sessions.get_mut(&key) {
                 Some(Session::Live { observed, since, .. }) if !app_running && (*observed || now >= *since + 10_000) => {
@@ -1938,7 +1958,7 @@ impl Engine {
             }
             let policy = self.via_policy(&device, request.via);
             let choice = self.choice(&device, key.1, policy, &[], now);
-            let wire = self.identifying(&device, now).filter(|_| policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
+            let wire = self.wired_priority(&device, policy, now);
             if key.1 == Service::Screen && request.via != Via::WhenWired {
                 let deadline = request.at + RECOVERY_LIMIT;
                 let preparing = self.preparing_screen(&device, policy);
@@ -2101,9 +2121,10 @@ impl Engine {
         for (key, path) in live {
             let up = self.usable_iface(path.ifindex).is_some();
             let Some(Session::Live { lost_at, noted, .. }) = self.sessions.get_mut(&key) else { continue };
+            // 只有重新看到目标 TCP 才能解除断线状态。
             if up {
                 continue;
-            } // 只有重新看到目标 TCP 才能解除断线状态。
+            }
             let lost = *lost_at.get_or_insert(now);
             if now < lost + DROP_GRACE {
                 self.arm(lost + DROP_GRACE);
@@ -2148,20 +2169,12 @@ impl Engine {
             let plug = self.plugs[index].clone();
             let late = now >= plug.at + PLUG_VALID;
             self.arm(plug.at + PLUG_VALID + if late { SCAN_LIMIT } else { 0 });
-            let wait = plug.at + u64::from(self.prefs.settings.wired_wait_secs) * 1000;
-            if now < wait {
-                self.arm(wait);
-            }
             if !plug.genuine {
                 continue;
             }
             for device in devices.iter().filter(|d| !plug.done.contains(&d.id) && (!late || plug.scans.contains_key(&d.id))) {
-                // 系统应用打不开带作用域的 IPv6，有别的地址时不用它。
-                let path = self
-                    .paths(device, Service::Screen)
-                    .into_iter()
-                    .filter(|p| p.ifindex == plug.ifindex && self.status(p) == Status::Up)
-                    .min_by_key(|p| is_link_local_v6(&p.addr));
+                let path =
+                    self.paths(device, Service::Screen).into_iter().find(|p| p.ifindex == plug.ifindex && self.status(p) == Status::Up);
                 let Some(path) = path else { continue };
                 // 连续两次成功才算稳定。
                 if self.health.get(&path).is_none_or(|h| h.consecutive_oks() < 2) {
@@ -2440,7 +2453,7 @@ impl Engine {
         for (path, at) in due {
             if at > now {
                 self.arm(at);
-            } else if self.inflight.insert((path.clone(), false)) {
+            } else if self.inflight.insert(path.clone()) {
                 let generation = self.path_gen(&path);
                 self.effects.push(Effect::Probe { path, generation, verify: false });
             }
@@ -2597,7 +2610,7 @@ impl Engine {
         let session = self.sessions.get(&key).cloned().unwrap_or_default();
         let identity = self.identity(device, now);
         let changed = self.mismatched.get(&device.id).map(|m| m.found.clone());
-        let identifying = self.identifying(device, now).is_some() && (policy.allows(Link::Usb) || policy.allows(Link::Ethernet));
+        let identifying = self.wired_priority(device, policy, now).is_some();
         let unwired = self.unwired_link(device, Service::Screen);
         let on_wire = choice.path.as_ref().is_some_and(|p| p.link.is_wired());
         let mut link = choice.path.as_ref().map(|p| p.link);

@@ -184,7 +184,7 @@ fn shared(lang: Lang) -> Value {
         "tunnelProblems": table(&TUNNEL_PROBLEMS, |p| lang.tunnel_problem(p).into()),
         "useNow": table(&LINKS, |l| lang.use_now(l).into()),
         "useOnce": table(&LINKS, |l| lang.use_once(l).into()),
-        "continueOn": table(&LINKS, |l| lang.continue_on(l).into()),
+
         "services": table(&Service::ALL, |s| lang.service(s).into()),
         "reasons": table(&REASONS, |r| lang.reason(r).into()),
         "failures": table(&Service::ALL, |s| table(&FAILURES, |r| lang.failure(s, r).into())),

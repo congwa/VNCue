@@ -120,6 +120,7 @@ function Problem({ diagnosis: { device, service, problem, checks } }: { diagnosi
     );
   if (problem === "identityUnknown") step(t.whichOne, () => go("device", device));
   else if (problem === "identityChanged") step(t.verifyFingerprint, () => go("device", device));
+  else if (problem === "checkWindow" || problem === "routeMismatch") step(t.returnToScreen, () => go("device", device));
   else if (problem === "manualOnly") step(t.copyAddress, () => void run({ type: "copyAddress", device, service }));
   else if (problem === "needsWire" || problem === "chosenDown") {
     step(t.route, () => go("device", device, "more"));
@@ -127,7 +128,7 @@ function Problem({ diagnosis: { device, service, problem, checks } }: { diagnosi
   } else if (problem === "noRoute") step(t.searchAgain, () => void run({ type: "refresh" }));
   else step(t.tryAgain, () => void run(again));
   const silent = problem === "serviceOff" || problem === "silent";
-  if (silent && service !== "ssh" && checks.some((c) => c.service === "ssh" && c.ok)) step(t.useSsh, () => void run({ type: "connect", device, service: "ssh", via: { kind: "best" } }));
+  if (silent && service === "files" && checks.some((c) => c.service === "ssh" && c.ok)) step(t.useSsh, () => void run({ type: "connect", device, service: "ssh", via: { kind: "best" } }));
   return (
     <section role="alert" className="flex items-center gap-6 py-1.5">
       <div className="flex-1">

@@ -34,7 +34,8 @@ pub fn check_name(name: &str) -> Result<String, InvalidInput> {
 pub fn check_host(host: &str) -> Result<String, InvalidInput> {
     let host = host.trim();
     if let Ok(ip) = host.parse::<IpAddr>() {
-        let bad = ip.is_loopback() || ip.is_unspecified() || ip.is_multicast();
+        let canonical = ip.to_canonical();
+        let bad = canonical.is_loopback() || canonical.is_unspecified() || canonical.is_multicast();
         return if bad { Err(InvalidInput::Host) } else { Ok(ip.to_string()) };
     }
     let host = normalize_host(host);
@@ -182,6 +183,7 @@ mod tests {
             "x/../y",
             "127.0.0.1",
             "::1",
+            "::ffff:127.0.0.1",
             "0.0.0.0",
             "999.1.1.1",
             "$(id)",

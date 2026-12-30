@@ -9,7 +9,7 @@ type Shared = Record<
     links: Record<Link, string>;
     useNow: Record<Link, string>;
     useOnce: Record<Link, string>;
-    continueOn: Record<Link, string>;
+
     services: Record<Service, string>;
     reasons: Record<Reason, string>;
     failures: Record<Service, Record<FailReason, string>>;
@@ -411,7 +411,7 @@ export const texts = (lang: Lang): Texts => all[lang];
 export const linkName = (lang: Lang, link: Link) => common[lang].links[link];
 export const useNowText = (lang: Lang, link: Link) => common[lang].useNow[link];
 export const useOnceText = (lang: Lang, link: Link) => common[lang].useOnce[link];
-export const continueOnText = (lang: Lang, link: Link) => common[lang].continueOn[link];
+
 export const serviceName = (lang: Lang, service: Service) => common[lang].services[service];
 export const reasonText = (lang: Lang, reason: Reason) => common[lang].reasons[reason];
 export const failureText = (lang: Lang, service: Service, reason: FailReason) => common[lang].failures[service][reason];
