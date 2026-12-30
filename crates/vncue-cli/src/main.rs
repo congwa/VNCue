@@ -13,12 +13,12 @@ use vncue_core::text::{Lang, T};
 const HELP: &str = "\
 vncue: open another Mac by name / 按名称连接另一台 Mac
 
-  vncue status                     Saved Macs and their routes / 收藏的 Mac 与线路
+  vncue status [--json]            Saved Macs and their routes / 收藏的 Mac 与线路
   vncue screen [NAME] [OPTIONS]    Screen Sharing / 屏幕共享
   vncue ssh    [NAME] [OPTIONS]    SSH in Terminal / 在终端中打开 SSH
   vncue files  [NAME] [OPTIONS]    Shared folders in Finder / 在访达中打开共享文件夹
   vncue tunnel [NAME] [--json]     Tunnels and local addresses / 隧道与本机访问地址
-  vncue diagnose [NAME]            Check each service / 逐项检查
+  vncue diagnose [NAME] [--json]   Check each service / 逐项检查
 
   -w, --wired     Wired connections only / 仅有线
   -a, --address   Print the address, don't connect / 只显示地址，不连接
@@ -59,7 +59,7 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
         }
     }
     let Some((command, rest)) = words.split_first() else { return Ok(Parsed::Help) };
-    if json && *command != "tunnel" {
+    if json && !matches!(*command, "status" | "diagnose" | "tunnel") {
         return Err(format!("Unexpected argument for {command} / {command} 不接受这个参数"));
     }
     // 名称里可能有空格，不加引号也能用。
@@ -120,18 +120,33 @@ fn run(action: Action) -> u8 {
             print!("{}", show::status(&devices, lang, color));
             0
         }
-        Reply::HandedOff { device, link, lang } => {
-            println!("{}", lang.handed_to(&device, link));
+        Reply::HandedOff { device, link, lang, observed } => {
+            if observed {
+                println!("{device} · {} · {}", lang.link(link), lang.t(T::InUse));
+            } else {
+                println!("{}", lang.handed_to(&device, link));
+            }
             0
         }
         Reply::Address { address } => {
             println!("{address}");
             0
         }
-        Reply::Diagnosis { device, checks, reason, lang: _ } => {
+        Reply::Diagnosis { device, checks, reason, lang, session, media } => {
             println!("{device}");
             print!("{}", show::checks(&checks, color));
             println!("{reason}");
+            use vncue_core::view::SessionView;
+            match session {
+                SessionView::Observed { link } => println!("TCP · {} · {}", lang.t(T::InUse), lang.link(link)),
+                SessionView::HandedOff { .. } => println!("{}", lang.t(T::HandedOff)),
+                SessionView::None => {}
+            }
+            if let Some(a) = media {
+                println!("{} {} ↔ {} UDP {:?} ↓{} B ↑{} B", a.iface, a.local, a.remote, a.ports, a.received, a.sent);
+            } else {
+                println!("{}", lang.t(T::MediaUnknown));
+            }
             if checks.iter().all(|c| c.ok) { 0 } else { FAILED }
         }
         Reply::Tunnels { devices, lang } => {
@@ -202,7 +217,7 @@ mod tests {
 
     #[test]
     fn rejects_anything_unknown() {
-        for bad in ["status --json", "tunnel -w", "run ls", "screen --exec x", "status --wired", "open vnc://x"] {
+        for bad in ["screen --json", "tunnel -w", "run ls", "screen --exec x", "status --wired", "open vnc://x"] {
             assert!(parse(&bad.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).is_err(), "{bad}");
         }
     }

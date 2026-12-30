@@ -106,6 +106,31 @@ fn authority(addr: &IpAddr, port: u16, default: u16) -> String {
     if port == default { host } else { format!("{host}:{port}") }
 }
 
+/// 可交给系统的直连目的地。设备归属、路由政策和本机地址还须由 Engine 核对。
+pub struct ScreenTarget<'a>(&'a Path);
+
+impl<'a> ScreenTarget<'a> {
+    pub fn new(path: &'a Path) -> Option<Self> {
+        use crate::model::Link;
+        let ip = path.addr.to_canonical();
+        (path.service == Service::Screen
+            && matches!(path.link, Link::Usb | Link::Thunderbolt | Link::Ethernet | Link::Wifi)
+            && path.ifindex != 0
+            && path.port != 0
+            && !crate::model::is_tailnet(&ip)
+            && !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !is_link_local_v6(&ip)
+            && !matches!(ip,IpAddr::V4(a) if a.is_broadcast())
+            && ip == path.addr)
+            .then_some(Self(path))
+    }
+    fn url(self) -> String {
+        format!("vnc://{}", authority(&self.0.addr, self.0.port, Service::Screen.default_port()))
+    }
+}
+
 /// 生成交给系统应用的 URL。带接口作用域的 IPv6 无法可靠传递，返回 `None`。
 pub fn url(path: &Path, user: Option<&str>, share: Option<&str>) -> Option<String> {
     if is_link_local_v6(&path.addr) {
@@ -114,7 +139,7 @@ pub fn url(path: &Path, user: Option<&str>, share: Option<&str>) -> Option<Strin
     let host = authority(&path.addr, path.port, path.service.default_port());
     let user = user.map(|u| format!("{}@", encode(u))).unwrap_or_default();
     Some(match path.service {
-        Service::Screen => format!("vnc://{host}"),
+        Service::Screen => ScreenTarget::new(path)?.url(),
         Service::Ssh => format!("ssh://{user}{host}"),
         Service::Files => {
             let share = share.map(|s| s.split('/').map(encode).collect::<Vec<_>>().join("/")).unwrap_or_default();

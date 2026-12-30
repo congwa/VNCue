@@ -63,13 +63,6 @@ pub fn activate(service: Service) -> bool {
     running(service).first().is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows))
 }
 
-/// 请系统应用正常退出，与用户自己选“退出”相同。
-pub fn quit(service: Service) {
-    for app in running(service) {
-        app.terminate();
-    }
-}
-
 pub fn running_pids(service: Service) -> Vec<i32> {
     running(service).iter().map(|a| a.processIdentifier()).filter(|p| *p > 0).collect()
 }

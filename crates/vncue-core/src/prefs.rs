@@ -112,7 +112,9 @@ impl Tunnel {
             Some(k) => Some(check_key(&k)?),
             None => None,
         };
-        self.allowed.retain(|a| a.port != 0 && handoff::check_name(&a.program).is_ok());
+        self.entries.retain(|id, port| crate::tunnel_wire::entry_id(id) && crate::tunnel_wire::forward_port(*port));
+        self.hidden.retain(|s| crate::tunnel_wire::FORWARDED.contains(s));
+        self.allowed.retain(|a| crate::tunnel_wire::forward_port(a.port) && handoff::check_name(&a.program).is_ok());
         (self.port != 0).then_some(self)
     }
 }

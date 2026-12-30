@@ -1,5 +1,5 @@
 import type { DeviceView, Lang, Primary, Secondary } from "./contract";
-import { continueOnText, texts, useNowText, useOnceText } from "./i18n";
+import { texts, useNowText, useOnceText } from "./i18n";
 
 /** 只写成一句话时用的称呼。有同名设备时带上主机名，与菜单一致。 */
 export const labelOf = (d: DeviceView) => (d.alias ? `${d.config.name} (${d.alias})` : d.config.name);
@@ -17,10 +17,8 @@ export function primaryText(lang: Lang, p: Primary): string {
       return p.armed ? t.waiting : t.openWhenWired;
     case "return":
       return t.returnToScreen;
-    case "switchToWired":
-      return t.switchToWired;
-    case "continueOn":
-      return continueOnText(lang, p.link);
+    case "recover":
+      return t.recover;
     case "search":
       return t.searchAgain;
     case "retry":
@@ -49,7 +47,7 @@ export function secondaryText(lang: Lang, s: Secondary): string {
       return useOnceText(lang, s.link);
     case "showReason":
       return t.showReason;
-    case "copyAddress":
-      return t.copyAddress;
+    case "confirmClosed":
+      return t.confirmClosed;
   }
 }

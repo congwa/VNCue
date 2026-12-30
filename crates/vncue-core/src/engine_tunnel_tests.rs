@@ -338,8 +338,9 @@ fn a_service_opens_through_the_tunnel_only_without_a_direct_route() {
         hit
     };
     assert_eq!(open(&mut r, Service::Ssh, Via::Best), None);
-    assert_eq!(open(&mut r, Service::Screen, Via::Best), Some("vnc://127.0.0.1:52001".into()));
-    assert!(r.finished.contains(&Ok(Link::Wifi)));
+    assert_eq!(open(&mut r, Service::Screen, Via::Best), None);
+    assert!(r.finished.last().unwrap().is_err());
+    assert!(!r.device().tunnel.unwrap().offers.iter().any(|o| o.service == Some(Service::Screen)));
     // 指定了线路就不绕路。
     assert_eq!(open(&mut r, Service::Screen, Via::Wired), None);
 }
@@ -697,7 +698,9 @@ fn dropped_files_are_offered_shown_and_announced() {
     assert_eq!(r.device().tunnel.unwrap().offers.len(), 1);
     assert!(!r.acts.iter().any(|a| matches!(a, TunnelEffect::Listen { ports, .. } if ports.iter().any(|(id, _)| id == "drop"))));
 
-    let sending = |failed, queued| Some(Sending { pair: PAIR.into(), percent: 46, failed, queued });
+    let sending = |failed, queued| {
+        Some(Sending { pair: PAIR.into(), percent: 46, state: if failed { SendState::Failed } else { SendState::Sending }, queued })
+    };
     let menu = |r: &Rig| format!("{:?}", crate::menu::build(&r.e.snapshot(r.now)));
     r.tunnel(TunnelEvent::Sending { now: sending(false, 0) });
     assert!(menu(&r).contains("正在传到 Mac mini") && menu(&r).contains("46%") && !menu(&r).contains("RetrySend"));
@@ -711,4 +714,31 @@ fn dropped_files_are_offered_shown_and_announced() {
     r.tunnel(TunnelEvent::Received { pair: PAIR.into(), name: "a".into(), count: 1 });
     r.tunnel(TunnelEvent::Received { pair: "f".repeat(32), name: "a".into(), count: 1 });
     assert_eq!(r.notices, ["received-d1"]);
+}
+
+#[test]
+fn old_screen_offers_and_alternate_forwarding_commands_are_ignored() {
+    let mut r = Rig::paired();
+    let conn = r.connect();
+    r.offers(
+        conn,
+        &[
+            ("screen", Some(Service::Screen), 50010),
+            ("port-5900", None, 50011),
+            ("port-5902", None, 50012),
+            ("files", Some(Service::Files), 50013),
+        ],
+    );
+    assert!(r.run(TunnelCommand::Share { device: "d1".into(), service: Service::Screen, on: true }).is_err());
+    for id in ["screen", "port-5900", "port-5902"] {
+        assert!(r.run(TunnelCommand::Copy { device: "d1".into(), offer: id.into() }).is_err());
+        assert!(r.run(TunnelCommand::Open { device: "d1".into(), offer: id.into() }).is_err());
+    }
+    for port in 5900..=5902 {
+        assert!(r.run(TunnelCommand::Allow { device: "d1".into(), port, program: "web".into(), on: true }).is_err());
+    }
+    let t = r.device().tunnel.unwrap();
+    assert_eq!(t.offers.len(), 1);
+    assert_eq!(t.offers[0].service, Some(Service::Files));
+    assert!(t.shared.iter().all(|s| s.service != Service::Screen));
 }

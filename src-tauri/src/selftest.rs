@@ -181,7 +181,7 @@ impl Test {
         sleep(Duration::from_secs(4)).await;
         self.shot("2-diagnose").await;
         self.click("main button", -1).await;
-        let table = self.until("document.querySelectorAll('main tbody tr').length >= 3").await;
+        let table = self.until("document.querySelectorAll('main tbody tr').length >= 2").await;
         self.check("详细信息有线路表", table);
         self.shot("3-details").await;
         self.windows.show(Page::Settings, None);

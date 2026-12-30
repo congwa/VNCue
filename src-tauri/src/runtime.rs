@@ -34,9 +34,6 @@ const MAX_PROBES: usize = 16;
 /// 启动后过一阵再检查更新，之后每天一次。
 const UPDATE_FIRST: Duration = Duration::from_secs(30);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// 换线路时，等屏幕共享退出这么久。
-const QUIT_LIMIT: Duration = Duration::from_secs(5);
-
 type CommandResult = Result<(), CommandError>;
 
 enum Msg {
@@ -145,6 +142,13 @@ struct Waiting {
     reply: oneshot::Sender<Reply>,
 }
 
+struct PendingCli {
+    id: String,
+    name: String,
+    service: Service,
+    reply: oneshot::Sender<Reply>,
+}
+
 struct Runtime {
     app: AppHandle,
     handle: Handle,
@@ -156,7 +160,7 @@ struct Runtime {
     attached: Option<Attached>,
     waiting: Vec<Waiting>,
     /// 同一个请求可能有几个终端在等。
-    requests: HashMap<u64, Vec<(String, Service, oneshot::Sender<Reply>)>>,
+    requests: HashMap<u64, Vec<PendingCli>>,
     probes: Arc<Semaphore>,
     tunnels: Tunnels,
     courier: Courier,
@@ -354,6 +358,13 @@ pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
             _ = observe.tick(), if watching || sharing => {
                 if watching {
                     rt.observe();
+                    if let Some((device,spot))=rt.engine.media_target() {
+                        let handle=rt.handle.clone();
+                        tokio::spawn(async move {
+                            let activity=vncue_macos::media::sample(&spot).await;
+                            handle.event(Event::Media{device,spot,activity});
+                        });
+                    }
                 }
                 if sharing {
                     rt.check_name();
@@ -362,19 +373,6 @@ pub async fn run(parts: Parts, quiet: bool, Receiver(mut rx): Receiver) {
             }
         }
         rt.settle();
-    }
-}
-
-/// 退出系统应用，为换线路让出位置。只要还连着 `own` 以外的地址，就不动它，另开一个窗口。
-async fn close_windows(service: Service, own: &[std::net::IpAddr]) {
-    let (seen, running) = sessions::observe();
-    if !running || seen.is_empty() || !seen.iter().all(|s| own.contains(&s.remote)) {
-        return;
-    }
-    on_main(move || open::quit(service));
-    let end = tokio::time::Instant::now() + QUIT_LIMIT;
-    while !open::running_pids(service).is_empty() && tokio::time::Instant::now() < end {
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -391,7 +389,8 @@ impl Runtime {
             Msg::Event(event) => {
                 match &event {
                     Event::Ifaces { .. } | Event::Woke => self.discovery.refresh_hosts(),
-                    Event::MenuOpen { open: true } => self.observe(),
+                    Event::MenuOpen { open: true }
+                    | Event::Probed { path: vncue_core::model::Path { service: Service::Screen, .. }, verify: true, .. } => self.observe(),
                     _ => {}
                 }
                 let changed = matches!(event, Event::Ifaces { .. } | Event::Woke);
@@ -418,7 +417,7 @@ impl Runtime {
                     self.attached = None;
                     let _ = self.engine.command(
                         Source::Window,
-                        Command::Watch { device: None, service: Service::Screen, nearby: false },
+                        Command::Watch { viewing: None, device: None, service: Service::Screen, nearby: false },
                         now(),
                     );
                 }
@@ -523,6 +522,7 @@ impl Runtime {
             }
             TunnelEffect::PairInstall { device } => self.pairings.install(&device),
             TunnelEffect::PairCancel { device } => self.pairings.cancel(&device),
+            TunnelEffect::Open { service: Some(Service::Screen), .. } => {}
             TunnelEffect::Open { service: Some(service), url } => on_main(move || open::open(service, &url, |_| ())),
             TunnelEffect::Open { service: None, url } => on_main(move || {
                 open::open_entry(&url);
@@ -539,8 +539,11 @@ impl Runtime {
     }
 
     fn observe(&mut self) {
-        let (seen, app_running) = sessions::observe();
-        self.engine.handle(Event::Sessions { seen, app_running }, now());
+        let event = match sessions::observe() {
+            Some((seen, app_running)) => Event::Sessions { seen, app_running },
+            None => Event::ObservationFailed,
+        };
+        self.engine.handle(event, now());
     }
 
     /// 涉及系统登记的设置先向系统登记，成功后再保存，保存失败则撤回。
@@ -642,15 +645,14 @@ impl Runtime {
                     handle.event(Event::Probed { path, generation, verify, outcome });
                 });
             }
-            Effect::Open { request, path, url, replace, .. } => {
-                let service = path.service;
-                tokio::spawn(async move {
-                    if !replace.is_empty() {
-                        close_windows(service, &replace).await;
-                    }
-                    on_main(move || open::open(service, &url, move |ok| handle.event(Event::Opened { request, ok })));
-                });
+            Effect::Open { request, path, url, .. } => {
+                on_main(move || open::open(path.service, &url, move |ok| handle.event(Event::Opened { request, ok })));
             }
+            Effect::ActivateIfFrontmost => on_main(|| {
+                if objc2_app_kit::NSRunningApplication::currentApplication().isActive() {
+                    open::activate(Service::Screen);
+                }
+            }),
             Effect::LaunchAtLogin => {
                 if !login::set(true) {
                     // 没有登记成功，设置里如实显示为关。
@@ -761,8 +763,12 @@ impl Runtime {
     }
 
     fn answer(&mut self, action: Action, reply: oneshot::Sender<Reply>) {
+        if matches!(action, Action::Status | Action::Diagnose { .. }) {
+            self.observe();
+        }
         let snapshot = self.engine.snapshot(now());
         let lang = snapshot.facts.lang;
+        let mut target = None;
         let result = match action {
             Action::Status => Ok(Reply::Status {
                 lang,
@@ -770,6 +776,7 @@ impl Runtime {
                     .devices
                     .iter()
                     .map(|d| StatusLine {
+                        session: d.session,
                         name: d.label(),
                         is_default: d.is_default,
                         link: d.link,
@@ -787,13 +794,13 @@ impl Runtime {
                     .map_err(|r| Reply::Error { code: ErrorCode::Unavailable, message: lang.failure(service, r) }),
                 Ok((id, name)) => {
                     let via = if wired { Via::Wired } else { Via::Best };
-                    let command = Command::Connect { device: id, service, via };
+                    let command = Command::Connect { device: id.clone(), service, via };
                     if command.opens_screen() {
                         self.observe();
                     }
                     match self.engine.command(Source::Cli, command, now()) {
                         Ok(Ack::Started(request)) => {
-                            self.requests.entry(request).or_default().push((name, service, reply));
+                            self.requests.entry(request).or_default().push(PendingCli { id, name, service, reply });
                             return;
                         }
                         _ => Err(Reply::Error { code: ErrorCode::Failed, message: lang.failure(service, FailReason::NoRoute) }),
@@ -810,7 +817,14 @@ impl Runtime {
                         .filter(|d| only.as_ref().is_none_or(|(id, _)| *id == d.config.id))
                         .filter_map(|d| {
                             let t = d.tunnel.clone()?;
-                            Some(TunnelLine { name: d.label(), state: t.state, problem: t.problem, link: t.link, offers: t.offers })
+                            Some(TunnelLine {
+                                accepts: t.accepts,
+                                name: d.label(),
+                                state: t.state,
+                                problem: t.problem,
+                                link: t.link,
+                                offers: t.offers,
+                            })
                         })
                         .collect(),
                 }),
@@ -841,17 +855,35 @@ impl Runtime {
                         lang.failure(c.service, if off { FailReason::ServiceOff } else { FailReason::Silent })
                     }),
                 }));
-                Ok(Reply::Diagnosis { device: name, checks, reason: lang.reason(d.reason).into(), lang })
+                target = self.engine.observed_screen(&id);
+                let session = snapshot.devices.iter().find(|d| d.config.id == id).map(|d| d.session).unwrap_or_default();
+                let reason = d.problem.map_or_else(|| lang.reason(d.reason).into(), |r| lang.failure(Service::Screen, r));
+                Ok(Reply::Diagnosis { device: name, checks, reason, lang, session, media: None })
             }),
         };
-        let _ = reply.send(result.unwrap_or_else(|e| e));
+        let mut result = result.unwrap_or_else(|e| e);
+        if let Some(spot) = target {
+            tokio::spawn(async move {
+                if let Reply::Diagnosis { media, .. } = &mut result {
+                    *media = vncue_macos::media::sample(&spot).await;
+                }
+                let _ = reply.send(result);
+            });
+        } else {
+            let _ = reply.send(result);
+        }
     }
 
     fn finished(&mut self, request: u64, result: Result<Link, FailReason>) {
         let lang = self.engine.facts().lang;
-        for (device, service, reply) in self.requests.remove(&request).unwrap_or_default() {
+        for PendingCli { id, name: device, service, reply } in self.requests.remove(&request).unwrap_or_default() {
             let _ = reply.send(match result {
-                Ok(link) => Reply::HandedOff { device, link, lang },
+                Ok(link) => Reply::HandedOff {
+                    device,
+                    link,
+                    lang,
+                    observed: service == Service::Screen && self.engine.observed_screen(&id).is_some(),
+                },
                 Err(reason) => {
                     let code = match reason {
                         FailReason::IdentityUnknown | FailReason::IdentityChanged => ErrorCode::NeedsIdentity,

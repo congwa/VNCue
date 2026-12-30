@@ -34,9 +34,10 @@ texts! {
     Opening: "正在打开…", "Opening…";
     OpenWhenReady: "接好后自动打开", "Open When Connected";
     OpenWhenWired: "插线后自动打开", "Open When Plugged In";
-    Waiting: "正在等待，点此取消", "Waiting, Click to Cancel";
-    ReturnToScreen: "回到屏幕共享", "Return to Screen Sharing";
-    SwitchToWired: "改用有线", "Switch to Wired";
+    Waiting: "停止等待", "Stop Waiting";
+    ReturnToScreen: "查看屏幕共享", "View Screen Sharing";
+    Recover: "恢复屏幕共享", "Restore Screen Sharing";
+    ConfirmClosed: "已关闭原窗口，重新连接", "I Closed the Window, Reconnect";
     SearchAgain: "重新查找", "Search Again";
     TryAgain: "再试一次", "Try Again";
     WhichOne: "选是哪一台…", "Choose Which Mac…";
@@ -59,8 +60,12 @@ texts! {
     NeedsAccess: "需要本地网络权限", "Local Network Access Needed";
     OpenSystemSettings: "去系统设置打开…", "Open System Settings…";
     ReopenWindow: "重新打开管理窗口", "Reopen Window";
-    InUse: "使用中", "In Use";
-    HandedOff: "已交给系统", "Handed Off";
+    WaitingTunnel: "等待隧道恢复", "Waiting for the tunnel";
+    MediaUnknown: "媒体状态未确认", "Media activity unconfirmed";
+    FilesReady: "可接收文件", "Accepting files";
+    FilesUnavailable: "暂不可接收文件", "File reception unavailable";
+    InUse: "网络已连接", "Network Connected";
+    HandedOff: "已交给屏幕共享", "Sent to Screen Sharing";
     Offline: "离线", "Offline";
     Identifying: "识别中", "Identifying";
     NeedsAttention: "要处理", "Needs Attention";
@@ -266,6 +271,10 @@ impl Lang {
                 (FailReason::AppFailed, _) => format!("{s}没有打开"),
                 (FailReason::ServiceOff, _) => format!("对方没有打开{s}"),
                 (FailReason::Silent, _) => "对方没有回应".into(),
+                (FailReason::CheckWindow, _) => "请先查看原窗口".into(),
+                (FailReason::RouteMismatch, _) => "实际线路与所选线路不同".into(),
+                (FailReason::WireTimeout, Service::Screen) => "直连尚未恢复，请检查线缆后重试".into(),
+                (FailReason::NoRoute, Service::Screen) => "未找到可用的直连".into(),
                 (FailReason::WireTimeout, _) => "有线还没准备好".into(),
                 (FailReason::NoRoute, _) => "没有可用线路".into(),
                 (FailReason::NeedsWire, _) => "没插线".into(),
@@ -279,6 +288,10 @@ impl Lang {
                 FailReason::AppFailed => format!("{s} didn’t open"),
                 FailReason::ServiceOff => format!("{s} is off on the other Mac"),
                 FailReason::Silent => "The other Mac didn’t respond".into(),
+                FailReason::CheckWindow => "Check the original window first".into(),
+                FailReason::RouteMismatch => "The active route differs from the selected route".into(),
+                FailReason::WireTimeout if service == Service::Screen => "Check the cable and retry the direct connection".into(),
+                FailReason::NoRoute if service == Service::Screen => "No direct connection available".into(),
                 FailReason::WireTimeout => "Wired connection not ready".into(),
                 FailReason::NoRoute => "No route available".into(),
                 FailReason::NeedsWire => "No cable connected".into(),

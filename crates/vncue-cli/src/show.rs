@@ -63,6 +63,12 @@ pub fn status(devices: &[StatusLine], lang: Lang, color: bool) -> String {
         };
         let line = format!("{on}{}{off}  {}  {}  {on}{}{off}", picture(d.state), pad(name, name_width), pad(&value, 27), "▇".repeat(bar));
         out.push_str(line.trim_end());
+        use vncue_core::view::SessionView;
+        match d.session {
+            SessionView::Observed { .. } => out.push_str(&format!("  {}", lang.t(T::InUse))),
+            SessionView::HandedOff { .. } => out.push_str(&format!("  {}", lang.t(T::HandedOff))),
+            SessionView::None => {}
+        }
         out.push('\n');
     }
     out
@@ -75,7 +81,7 @@ pub fn tunnels(devices: &[TunnelLine], lang: Lang) -> String {
     for d in devices {
         let state = d.problem.map_or_else(|| lang.tunnel_state(d.state), |p| lang.tunnel_problem(p));
         let link = d.link.map(|l| format!("  {}", lang.link(l))).unwrap_or_default();
-        out.push_str(&format!("{}  {state}{link}\n", d.name));
+        out.push_str(&format!("{}  {state}{link}  {}\n", d.name, lang.t(if d.accepts { T::FilesReady } else { T::FilesUnavailable })));
         for o in &d.offers {
             out.push_str(&format!("  {}  {}\n", pad(&o.name, name_width), o.address.as_deref().unwrap_or("-")));
         }
@@ -103,6 +109,7 @@ mod tests {
     #[test]
     fn columns_line_up_with_chinese_names() {
         let line = |name: &str, link, ms| StatusLine {
+            session: Default::default(),
             name: name.into(),
             is_default: false,
             link: Some(link),

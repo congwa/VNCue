@@ -48,10 +48,8 @@ export function DevicePage({ d }: { d: DeviceView }) {
     ? failureText(lang, d.serviceFailure.service, d.serviceFailure.reason)
     : d.failure
       ? failureText(lang, "screen", d.failure)
-      : d.primary.kind === "switchToWired"
-        ? d.replaces
-          ? t.closesCurrent
-          : t.endOldFirst
+      : d.primary.kind === "openWhenReady" && d.primary.armed
+        ? t.waitingDirect
         : d.session.kind === "observed"
           ? t.inUse
           : d.session.kind === "handedOff"
@@ -59,7 +57,7 @@ export function DevicePage({ d }: { d: DeviceView }) {
             : paired
               ? t.justPaired
               : null;
-  const primary = d.primary.kind === "switchToWired" ? `${t.switchToWired}${wiredLatency(d)}` : primaryText(lang, d.primary);
+  const primary = primaryText(lang, d.primary);
   const armed = (d.primary.kind === "openWhenReady" || d.primary.kind === "openWhenWired") && d.primary.armed;
 
   return (
@@ -117,12 +115,6 @@ function usePairedNow(d: DeviceView): boolean {
     }
   }, [busy, pairing, works]);
   return done && works;
-}
-
-function wiredLatency(d: DeviceView): string {
-  const link = d.primary.kind === "switchToWired" ? d.primary.link : null;
-  const ms = d.routes.find((r) => r.link === link)?.latencyMs;
-  return ms == null ? "" : `，${formatMs(ms)}`;
 }
 
 /** SSH 指纹和保存的不同：说明原因并对比，只有核对新指纹才能恢复连接。 */

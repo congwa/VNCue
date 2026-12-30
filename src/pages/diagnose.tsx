@@ -89,7 +89,7 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
           <Group>
             <TunnelStatus d={d} />
             <RowButton icon="info" onClick={() => go("diagnose", d.config.id, "details")}>
-              {t.details}
+              {t.details}{service === "screen" && ` · ${diagnosis.media ? "UDP ↓↑" : t.mediaUnknown}`}
             </RowButton>
           </Group>
         </>
@@ -158,8 +158,8 @@ export function DetailsPage({ d }: { d: DeviceView }) {
   ];
   return (
     <Screen id="details">
-      <Heading onBack={() => go("diagnose", d.config.id)} right={<IconButton icon="copy" label={t.copyAddress} onClick={() => void run({ type: "copyAddress", device: d.config.id, service })} />}>
-        {t.details}
+      <Heading onBack={() => go("diagnose", d.config.id)} right={<IconButton icon="copy" label={t.copyAddress} disabled={service === "screen" && !diagnosis?.routes.some((r) => r.chosen && r.state === "up")} onClick={() => void run({ type: "copyAddress", device: d.config.id, service })} />}>
+        {t.details}{service === "screen" && ` · ${diagnosis?.media ? `UDP ${diagnosis.media.ports.join("/")} ↓${diagnosis.media.received} B ↑${diagnosis.media.sent} B` : t.mediaUnknown}`}
       </Heading>
       <ul className="flex gap-2.5">
         {checks.map((c) => (
@@ -193,7 +193,7 @@ export function DetailsPage({ d }: { d: DeviceView }) {
                   </span>
                 </th>
                 <td className={cell}>{r.iface ?? "–"}</td>
-                <td className={cn(cell, "break-all")}>{r.address ?? "–"}</td>
+                <td className={cn(cell, "break-all")}>{r.inUse && diagnosis.media ? `${diagnosis.media.local} ↔ ${diagnosis.media.remote}` : r.address ?? "–"}</td>
                 <td className={cell}>{r.port ?? "–"}</td>
                 <td className={cell}>
                   <span className="flex items-center gap-2">

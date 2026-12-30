@@ -45,6 +45,8 @@ pub enum FailReason {
     Silent,
     /// 有线在限定时间内没有就绪。
     WireTimeout,
+    CheckWindow,
+    RouteMismatch,
     NoRoute,
     NeedsWire,
     ChosenDown,
@@ -66,12 +68,7 @@ pub enum Primary {
         armed: bool,
     },
     Return,
-    SwitchToWired {
-        link: Link,
-    },
-    ContinueOn {
-        link: Link,
-    },
+    Recover,
     OpenWhenWired {
         armed: bool,
     },
@@ -89,7 +86,7 @@ pub enum Secondary {
     UseNow { link: Link },
     UseOnce { link: Link },
     ShowReason,
-    CopyAddress,
+    ConfirmClosed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +240,15 @@ pub struct TunnelView {
     pub accepts: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum SendState {
+    Sending,
+    Paused,
+    Failed,
+}
+
 /// 正在传给另一台的文件。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -250,8 +256,7 @@ pub struct TunnelView {
 pub struct SendingView {
     pub name: String,
     pub percent: u8,
-    /// 停下来了，等用户决定要不要再试。
-    pub failed: bool,
+    pub state: SendState,
     /// 后面还排着几批。
     pub queued: usize,
 }
@@ -350,8 +355,6 @@ pub struct DeviceView {
     pub auto_open_needs_trust: bool,
     /// 没有填写时自动采用的连接信息。
     pub auto: AutoConnection,
-    /// 改用有线时会先关掉现在的窗口。还连着别的 Mac 时不关。
-    pub replaces: bool,
     /// 没有配对时为空。
     pub tunnel: Option<TunnelView>,
     pub pairing: Option<PairingView>,
@@ -407,10 +410,24 @@ pub struct ServiceCheck {
     pub error: Option<ProbeError>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct MediaActivity {
+    pub local: String,
+    pub remote: String,
+    pub iface: String,
+    pub ports: Vec<u16>,
+    pub received: u32,
+    pub sent: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnosis {
+    /// 只有同一目标在同一采样窗口内有双向增量才有值。
+    pub media: Option<MediaActivity>,
     pub device: DeviceId,
     pub service: Service,
     pub routes: Vec<RouteView>,

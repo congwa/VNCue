@@ -4,6 +4,8 @@
 
 VNCue has no accounts and no analytics. It uploads nothing.
 
+Screen diagnostics use nettop locally to sample UDP endpoints and byte counters for avconferenced. VNCue matches these to the observed connection without reading screen content or packet payloads. Default reports omit full addresses. Full reports and local diagnostic commands can show both endpoints.
+
 ## Network access
 
 - **Local network**: finds Macs that offer Screen Sharing, Remote Login or File Sharing, and tests whether your saved Macs can be reached. It does not scan address ranges.

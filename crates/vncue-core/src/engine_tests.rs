@@ -21,7 +21,6 @@ struct Sim {
     pending: VecDeque<(Millis, Event)>,
     opened: Vec<String>,
     /// 最近一次打开前要关掉连着哪些地址的窗口。
-    replaced: Vec<IpAddr>,
     notices: Vec<Notice>,
     finished: Vec<(u64, Result<Link, FailReason>)>,
     copied: Vec<String>,
@@ -81,7 +80,6 @@ impl Sim {
             net: HashMap::new(),
             pending: VecDeque::new(),
             opened: vec![],
-            replaced: vec![],
             notices: vec![],
             finished: vec![],
             copied: vec![],
@@ -140,9 +138,8 @@ impl Sim {
                     };
                     self.pending.push_back((self.now + delay, Event::Probed { path, generation, verify, outcome }));
                 }
-                Effect::Open { request, url, replace, .. } => {
+                Effect::Open { request, url, .. } => {
                     self.opened.push(url);
-                    self.replaced = replace;
                     self.pending.push_back((self.now + 50, Event::Opened { request, ok: self.open_ok }));
                 }
                 Effect::ScanFingerprint { device, spot, port } => {
@@ -168,7 +165,7 @@ impl Sim {
                 Effect::Finished { request, result } => self.finished.push((request, result)),
                 Effect::Copy(text) => self.copied.push(text),
                 Effect::Show { page, .. } => self.shown.push(page),
-                Effect::Activate(_) => self.activated += 1,
+                Effect::Activate(_) | Effect::ActivateIfFrontmost => self.activated += 1,
                 _ => {}
             }
         }
@@ -368,7 +365,7 @@ fn state_live_returns_without_a_second_session() {
     s.observe("192.168.1.20", WIFI);
     assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
     s.run(60_000);
-    s.click("回到屏幕共享");
+    s.click("查看屏幕共享");
     s.run(500);
     assert_eq!((s.opened.len(), s.activated), (1, 1));
 }
@@ -383,14 +380,13 @@ fn state_live_on_wifi_offers_the_wire() {
     s.observe("192.168.1.20", WIFI);
     s.wire(0);
     s.run(3_000);
-    assert_eq!(s.labels()[0], "改用有线");
-    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线已接好", "改用有线")]);
+    assert_eq!(s.labels()[0], "查看屏幕共享");
+    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线已接好", "查看屏幕共享")]);
     assert_eq!(s.opened.len(), 1, "由用户决定何时重连");
-    assert!(s.dev("d1").replaces);
-    s.click("改用有线");
+    s.click("查看屏幕共享");
     s.run(300);
-    assert_eq!(s.opened.last().unwrap(), "vnc://169.254.2.1");
-    assert!(s.replaced.contains(&ip("192.168.1.20")), "先关掉原来的窗口");
+    assert_eq!(s.activated, 1);
+    assert_eq!(s.opened.len(), 1);
 }
 
 #[test]
@@ -403,11 +399,11 @@ fn switching_to_wired_keeps_windows_of_other_macs() {
     let seen = ["192.168.1.20", "192.168.1.99"].map(|a| Seen { service: Service::Screen, remote: ip(a), port: 5900, ifindex: WIFI });
     s.send(Event::Sessions { seen: seen.to_vec(), app_running: true });
     s.run(3_000);
-    assert!(matches!(s.dev("d1").primary, Primary::SwitchToWired { .. }) && !s.dev("d1").replaces);
+    assert!(matches!(s.dev("d1").primary, Primary::Return));
 }
 
 #[test]
-fn state_live_wire_pulled_offers_wifi() {
+fn state_live_wire_pulled_recovers_original_first() {
     let mut s = one();
     s.plug();
     s.wire(0);
@@ -421,12 +417,15 @@ fn state_live_wire_pulled_offers_wifi() {
     s.run(1_000);
     assert!(s.notices.is_empty(), "短时断开先等恢复");
     s.run(2_000);
-    assert_eq!(s.labels()[0], "用 Wi‑Fi 继续");
+    assert_eq!(s.labels()[0], "恢复屏幕共享");
     assert_eq!(s.snap().icon, Glyph::Dropped);
-    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线断开了", "用 Wi‑Fi")]);
+    assert_eq!(s.notices.iter().map(|n| (n.title.as_str(), n.button.as_str())).collect::<Vec<_>>(), [("有线断开了", "恢复屏幕共享")]);
     assert_eq!(s.opened.len(), 1);
-    s.click("用 Wi‑Fi 继续");
+    s.click("恢复屏幕共享");
     s.run(300);
+    assert_eq!(s.opened.len(), 1);
+    no_sessions(&mut s, false);
+    s.run(500);
     assert_eq!(s.opened.last().unwrap(), "vnc://192.168.1.20");
 }
 
@@ -448,7 +447,7 @@ fn state_wired_only_can_wait_for_the_cable() {
     s.click("插线后自动打开");
     s.run(120_000);
     assert!(s.opened.is_empty());
-    assert_eq!(s.labels()[0], "正在等待，点此取消");
+    assert_eq!(s.labels()[0], "停止等待");
     s.plug();
     s.wire(0);
     s.run(2_000);
@@ -466,17 +465,16 @@ fn state_offline_offers_search_and_reason() {
 }
 
 #[test]
-fn state_service_off_offers_retry_and_address() {
+fn state_service_off_offers_retry_without_stale_address() {
     let mut s = one();
     s.net.insert((ip("192.168.1.20"), 5900), Outcome::Err(ProbeError::Refused));
     s.click("打开屏幕共享");
     s.run(500);
-    assert_eq!(s.labels()[..2], ["再试一次", "复制地址"]);
+    assert_eq!(s.labels()[..2], ["再试一次", "查看原因…"]);
     assert_eq!(s.snap().icon, Glyph::Attention);
     assert_eq!(s.dev("d1").failure, Some(FailReason::ServiceOff));
     assert_eq!(s.notices.last().unwrap().title, "对方没有打开屏幕共享");
-    s.click("复制地址");
-    assert_eq!(s.copied, ["192.168.1.20"]);
+    assert!(s.cmd(Command::CopyAddress { device: "d1".into(), service: Service::Screen }).is_err());
     s.reachable("192.168.1.20", 40);
     s.click("再试一次");
     s.run(500);
@@ -914,16 +912,15 @@ fn unplugging_drops_the_wire_immediately() {
 }
 
 #[test]
-fn wire_that_never_gets_ready_offers_wifi_instead_of_switching() {
+fn automatic_policy_can_use_direct_wifi_after_wired_priority() {
     let mut s = one();
     s.plug();
     s.run(500);
     s.click("接好后自动打开");
-    s.run(9_000);
+    s.run(6_000);
     assert!(s.opened.is_empty());
-    let n = s.notices.last().unwrap();
-    assert_eq!((n.title.as_str(), n.button.as_str()), ("有线还没准备好", "用 Wi‑Fi"));
-    assert_eq!(s.labels()[..2], ["插线后自动打开", "这次用 Wi‑Fi"]);
+    s.run(3_000);
+    assert_eq!(s.opened, ["vnc://192.168.1.20"]);
 }
 
 #[test]
@@ -969,7 +966,7 @@ fn services_are_judged_separately() {
     s.net.insert((ip("192.168.1.20"), 22), Outcome::Err(ProbeError::Refused));
     s.cmd(Command::Refresh).unwrap();
     s.run(1_000);
-    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Ssh, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: Some("d1".into()), service: Service::Ssh, nearby: false }).unwrap();
     let checks: Vec<Option<bool>> = s.snap().diagnosis.unwrap().checks.iter().map(|c| c.ok).collect();
     assert_eq!(checks, [Some(true), Some(false), Some(true)]);
     s.screen("d1", Via::Best);
@@ -1003,13 +1000,15 @@ fn tailscale_is_only_a_fallback_and_never_with_wired_only() {
     s.run(1_000);
     assert_eq!(s.dev("d1").link, Some(Link::Wifi));
     s.lost("我的 Mac mini", WIFI);
-    assert_eq!((s.dev("d1").link, s.dev("d1").reason), (Some(Link::Tailscale), Reason::Tailscale));
+    assert_eq!(s.dev("d1").link, None);
+    assert!(s.e.address("d1", Service::Screen, false, s.now).is_err());
+    assert!(s.e.paths(s.e.device("d1").unwrap(), Service::Ssh).iter().any(|p| p.link == Link::Tailscale));
     s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
     assert_eq!(s.dev("d1").link, None);
 }
 
 #[test]
-fn scoped_ipv6_only_is_left_to_the_user() {
+fn scoped_ipv6_is_never_a_screen_address() {
     let mut s = Sim::with_devices(&["Mac mini"]);
     s.reachable("fe80::2", 1);
     s.found("mac0.local", "Mac mini", WIFI, "fe80::2");
@@ -1017,9 +1016,10 @@ fn scoped_ipv6_only_is_left_to_the_user() {
     s.screen("d1", Via::Best);
     s.run(500);
     assert!(s.opened.is_empty());
-    assert_eq!(s.dev("d1").failure, Some(FailReason::ManualOnly));
-    s.click("复制地址");
-    assert_eq!(s.copied, ["fe80::2%en0"]);
+    assert_ne!(s.dev("d1").failure, Some(FailReason::ManualOnly));
+    assert!(s.cmd(Command::CopyAddress { device: "d1".into(), service: Service::Screen }).is_err());
+    assert!(s.e.address("d1", Service::Screen, false, s.now).is_err());
+    assert!(s.copied.is_empty());
 }
 
 // ---- 自动打开 ----
@@ -1192,7 +1192,7 @@ fn reset_keeps_devices() {
 #[test]
 fn removing_a_device_cleans_everything_about_it() {
     let mut s = auto();
-    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
     s.run(3_000);
     s.cmd(Command::Remove { device: "d1".into() }).unwrap();
     assert!(s.e.sessions.is_empty() && s.e.current.is_empty() && s.e.trusted.is_empty() && s.e.history.is_empty());
@@ -1212,11 +1212,11 @@ fn idle_makes_almost_no_requests() {
 #[test]
 fn sampling_runs_only_while_someone_watches() {
     let mut s = one();
-    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
     s.run(10_000);
     let points = s.snap().diagnosis.unwrap().points;
     assert!(points.len() >= 8, "{}", points.len());
-    s.cmd(Command::Watch { device: None, service: Service::Screen, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: None, service: Service::Screen, nearby: false }).unwrap();
     s.probes = 0;
     s.run(60_000);
     assert_eq!(s.probes, 0);
@@ -1225,7 +1225,7 @@ fn sampling_runs_only_while_someone_watches() {
 #[test]
 fn chart_breaks_when_the_network_changes() {
     let mut s = one();
-    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
     s.run(4_000);
     s.ifaces(vec![iface(WIFI, "en0", Link::Wifi, "192.168.1.11")]);
     s.run(4_000);
@@ -1260,7 +1260,7 @@ fn failed_launch_can_be_retried() {
 #[test]
 fn exported_report_reveals_nothing_personal() {
     let mut s = auto();
-    s.cmd(Command::Watch { device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: Some("d1".into()), service: Service::Screen, nearby: false }).unwrap();
     s.run(3_000);
     let text = crate::report::build(&s.snap(), "macOS 27.0 arm64", false);
     for secret in ["我的 Mac mini", "mac0", "192.168.1.20", "SHA256", "macbook"] {
@@ -1475,9 +1475,9 @@ fn away(state: Option<TailnetState>) -> Sim {
 #[test]
 fn the_tailnet_is_known_without_opening_the_menu() {
     let mut s = away(Some(nodes(true)));
-    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.cmd_from(Source::Shortcut, Command::Connect { device: "d1".into(), service: Service::Ssh, via: Via::Best }).unwrap();
     s.run(6_000);
-    assert_eq!(s.opened, ["vnc://100.64.0.9"]);
+    assert!(s.opened.iter().any(|url| url.starts_with("ssh://") && url.contains("100.64.0.9")));
     let reads = s.tail_reads;
     s.run(60 * 60_000);
     assert_eq!(s.tail_reads, reads, "空闲时不反复读取");
@@ -1493,9 +1493,9 @@ fn a_stale_tailnet_state_is_read_again_before_connecting() {
     assert_eq!(s.dev("d1").link, None);
     s.run(10 * 60_000);
     s.tailnet = Some(nodes(true));
-    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    s.cmd_from(Source::Shortcut, Command::Connect { device: "d1".into(), service: Service::Ssh, via: Via::Best }).unwrap();
     s.run(1_000);
-    assert_eq!(s.opened, ["vnc://100.64.0.9"]);
+    assert!(s.opened.iter().any(|url| url.starts_with("ssh://") && url.contains("100.64.0.9")));
 }
 
 #[test]
@@ -1685,22 +1685,25 @@ fn an_expired_record_does_not_end_the_session() {
 }
 
 #[test]
-fn a_cancelled_login_is_forgotten_after_a_while() {
+fn a_cancelled_login_requires_confirmation_before_reopening() {
     let mut s = auto();
     s.click("打开屏幕共享");
     s.run(200);
     s.send(Event::Sessions { seen: vec![], app_running: true });
     s.run(HANDOFF_LIMIT / 2);
-    assert_eq!(s.labels()[0], "回到屏幕共享", "可能还在输入密码");
-    s.click("回到屏幕共享");
+    assert_eq!(s.labels()[0], "查看屏幕共享", "可能还在输入密码");
+    s.click("查看屏幕共享");
     s.run(500);
     assert_eq!((s.opened.len(), s.activated), (1, 1));
     s.run(HANDOFF_LIMIT);
-    assert_eq!(s.labels()[0], "打开屏幕共享");
+    assert_eq!(s.dev("d1").failure, Some(FailReason::CheckWindow));
     s.opened.clear();
     s.plug();
     s.wire(0);
     s.run(5_000);
+    assert!(s.opened.is_empty());
+    s.click("已关闭原窗口，重新连接");
+    s.run(500);
     assert_eq!(s.opened, ["vnc://169.254.2.1"]);
 }
 
@@ -1827,7 +1830,9 @@ fn verifying() -> Sim {
 
 /// 让正在进行的复核得到指定结果。
 fn verified(s: &mut Sim, outcome: Outcome) {
-    let Some(Session::Verifying { path, generation, .. }) = s.e.sessions.get(&key("d1")).cloned() else { panic!("没有在复核") };
+    let Some(Session::Verifying { path, ticket: generation, .. }) = s.e.sessions.get(&key("d1")).cloned() else {
+        panic!("没有在复核")
+    };
     s.pending.clear();
     s.send(Event::Probed { path, generation, verify: true, outcome });
 }
@@ -1873,8 +1878,8 @@ fn ipv4_arriving_late_still_opens_by_itself() {
         s.found("mac0.local", "我的 Mac mini", USB, "fe80::2");
         s.run(late);
         assert_eq!(s.scans, scans, "系统应用打不开的地址不用核对");
-        // 等够设置的 8 秒先提醒一次，之后仍会自动打开。
-        assert_eq!(s.notices.len(), usize::from(late > 8_000 + MERGE));
+        // 不把无法交接的地址当作就绪。
+        assert!(s.notices.is_empty());
         u.addrs.insert(ip("169.254.2.9"));
         s.ifaces(vec![wifi(), u]);
         s.wire(0);
@@ -1949,7 +1954,7 @@ fn an_automatic_open_rechecks_its_conditions() {
 }
 
 #[test]
-fn replugging_works_while_the_app_stays_open() {
+fn replugging_waits_for_the_original_session() {
     let quit = |s: &mut Sim| s.send(Event::Sessions { seen: vec![], app_running: true });
     for (gap, index) in [(500, USB), (1_500, USB), (2_900, USB), (1_500, 8)] {
         let mut s = auto();
@@ -1970,7 +1975,9 @@ fn replugging_works_while_the_app_stays_open() {
         s.run(gap);
         quit(&mut s);
         s.run(5_000);
-        assert_eq!(s.opened, ["vnc://169.254.2.1"], "观察晚 {gap} 毫秒，接口 {index}");
+        assert!(s.opened.is_empty(), "观察晚 {gap} 毫秒，接口 {index}");
+        s.observe("169.254.2.1", index);
+        assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Usb });
     }
 }
 
@@ -2028,7 +2035,7 @@ fn a_late_alternative_is_still_offered() {
     assert!(s.notices.is_empty());
     s.ifaces(vec![wifi()]);
     s.run(5_000);
-    assert_eq!((s.notices.len(), s.notices[0].button.as_str()), (1, "用 Wi‑Fi"));
+    assert_eq!((s.notices.len(), s.notices[0].button.as_str()), (1, "恢复屏幕共享"));
 }
 
 #[test]
@@ -2290,6 +2297,8 @@ fn plugging_in_while_waiting_waits_the_full_time() {
     s.run(1_000);
     s.plug();
     s.run(9_000);
+    assert!(s.finished.is_empty());
+    s.run(20_100);
     assert_eq!(s.finished, [(1, Err(FailReason::WireTimeout))]);
 }
 
@@ -2370,7 +2379,7 @@ fn a_plug_without_an_answer_stops_being_tested_often() {
 }
 
 #[test]
-fn plugging_in_right_after_a_session_opens_by_itself() {
+fn plugging_in_after_tcp_loss_does_not_duplicate_windows() {
     let wireless = || {
         let mut s = auto();
         s.screen("d1", Via::Best);
@@ -2386,8 +2395,8 @@ fn plugging_in_right_after_a_session_opens_by_itself() {
         s.wire(0);
         s.run(gap);
         watch(&mut s, 30_000);
-        assert_eq!(s.opened, ["vnc://169.254.2.1"], "{gap} 毫秒后才看到会话结束");
-        assert!(s.notices.is_empty());
+        assert!(s.opened.is_empty(), "{gap} 毫秒后才看到连接消失");
+        assert!(s.e.posted.is_empty());
     }
 
     // 有线会话已经结束，拔下不到 2 秒又插回。
@@ -2401,7 +2410,7 @@ fn plugging_in_right_after_a_session_opens_by_itself() {
     s.run(1_000);
     s.plug();
     watch(&mut s, 15_000);
-    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    assert!(s.opened.is_empty());
 
     // 插线后才自己打开又取消的，不再替用户打开。
     let mut s = one();
@@ -2419,7 +2428,7 @@ fn plugging_in_right_after_a_session_opens_by_itself() {
 }
 
 #[test]
-fn plugging_in_after_a_cancelled_login_keeps_the_notice() {
+fn plugging_in_after_a_cancelled_login_retracts_the_notice() {
     let start = || {
         let mut s = auto();
         s.screen("d1", Via::Best);
@@ -2434,19 +2443,20 @@ fn plugging_in_after_a_cancelled_login_keeps_the_notice() {
     s.plug();
     s.wire(0);
     watch(&mut s, 120_000);
-    assert_eq!((titles(&s), s.withdrawn.len(), s.opened.len()), (vec!["有线已接好"], 0, 0));
+    assert_eq!((titles(&s), s.withdrawn.len(), s.opened.len()), (vec!["有线已接好"], 1, 0));
     s.cmd_from(Source::Notification, s.notices[0].command.clone()).unwrap();
     s.run(500);
-    assert_eq!(s.opened, ["vnc://169.254.2.1"], "按钮一直有效");
+    assert!(s.opened.is_empty(), "旧通知不能触发新交接");
 
-    // 会话过期时插线还有效，就按设置自动打开。
+    // 登录超时不代表窗口已关。
     let mut s = start();
     s.run(45_000);
     s.opened.clear();
     s.plug();
     s.wire(0);
     watch(&mut s, 30_000);
-    assert_eq!((s.opened.as_slice(), s.withdrawn.as_slice()), (&["vnc://169.254.2.1".to_string()][..], &["ready-d1".to_string()][..]));
+    assert!(s.opened.is_empty());
+    assert_eq!(s.withdrawn, ["ready-d1"]);
 
     // 登录成功后只提醒，不另开一个。
     let mut s = start();
@@ -2485,7 +2495,7 @@ fn unplugging_while_waiting_falls_back() {
     s.plug();
     s.on_wifi(0);
     s.run(12_000);
-    assert_eq!(s.finished, [(1, Err(FailReason::WireTimeout))]);
+    assert_eq!(s.finished, [(1, Ok(Link::Wifi))]);
 }
 
 #[test]
@@ -2548,6 +2558,10 @@ fn a_wire_timeout_does_not_linger() {
         s.run(300);
         s.cmd_from(Source::Window, Command::Connect { device: "d1".into(), service, via: Via::Best }).unwrap();
         s.run(10_000);
+        if service == Service::Screen {
+            assert_eq!(s.finished, [(1, Ok(Link::Wifi))]);
+            continue;
+        }
         assert_eq!(s.finished, [(1, Err(FailReason::WireTimeout))]);
         let shown = |s: &Sim| s.dev("d1").failure.is_some() || s.dev("d1").service_failure.is_some();
         assert!(shown(&s));
@@ -2579,20 +2593,11 @@ fn a_failed_switch_is_explained_while_the_old_session_goes_on() {
     s.plug();
     s.wire(0);
     s.run(3_000);
-    s.withdrawn.clear();
     s.screen("d1", Via::Wired);
-    verified(&mut s, Outcome::Err(ProbeError::Timeout));
-    for _ in 0..10 {
-        s.observe("192.168.1.20", WIFI);
-        s.run(3_000);
-        let d = s.dev("d1");
-        assert_eq!((d.failure, d.session), (Some(FailReason::Silent), SessionView::Observed { link: Link::Wifi }));
-        assert!(!s.withdrawn.contains(&"fail-d1".to_string()));
-    }
-    s.run(FAIL_KEEP);
-    assert_eq!(s.dev("d1").failure, None);
-    assert!(s.withdrawn.contains(&"fail-d1".to_string()));
-
+    assert_eq!(s.dev("d1").failure, Some(FailReason::CheckWindow));
+    assert_eq!(s.opened.len(), 1);
+    s.observe("192.168.1.20", WIFI);
+    assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
     // 换成了有线就不再提示。
     let mut s = one();
     s.plug();
@@ -2641,7 +2646,8 @@ fn a_wired_only_request_never_joins_a_wireless_one() {
     s.finished.clear();
     s.cmd_from(Source::Cli, wired.clone()).unwrap();
     s.run(3_000);
-    assert_eq!(s.finished.last(), Some(&(2, Err(FailReason::NeedsWire))));
+    assert!(s.finished.contains(&(2, Err(FailReason::CheckWindow))));
+    assert_eq!(s.opened.len(), 1);
 
     // 并入正在复核有线的请求后，失败也不改走 Wi‑Fi。
     let mut s = one();
@@ -2809,7 +2815,7 @@ fn a_session_on_a_scoped_address_counts_as_in_use() {
     s.wire(0);
     look(&mut s, "fe80::2", WIFI, 4);
     assert!(s.opened.is_empty(), "正在使用，不再自动打开一个");
-    assert_eq!(s.labels()[0], "改用有线");
+    assert_eq!(s.labels()[0], "查看屏幕共享");
     // 自己选路时仍然不用这个地址。
     no_sessions(&mut s, false);
     s.unplug();
@@ -2837,20 +2843,15 @@ fn switching_an_old_session() -> Sim {
 #[test]
 fn a_failed_switch_does_not_forget_the_old_session() {
     let mut s = switching_an_old_session();
-    verified(&mut s, Outcome::Err(ProbeError::Timeout));
-    assert!(matches!(s.e.sessions.get(&key("d1")), Some(Session::Failed { .. })));
-    assert!(s.e.wants_observation(s.now), "还要看原来的会话在不在");
+    assert!(s.e.wants_observation(s.now));
+    assert_eq!(s.finished.last().unwrap().1, Err(FailReason::CheckWindow));
     s.observe("192.168.1.20", WIFI);
-    let d = s.dev("d1");
-    assert_eq!((d.session, d.failure), (SessionView::Observed { link: Link::Wifi }, Some(FailReason::Silent)));
     s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
     s.run(500);
-    assert_eq!((s.opened.len(), s.activated), (0, 1), "回到原来的会话");
-
-    // 原来的会话也结束了，看过一次就不再继续看。
-    let mut s = switching_an_old_session();
-    verified(&mut s, Outcome::Err(ProbeError::Timeout));
+    assert_eq!((s.opened.len(), s.activated), (0, 2));
     no_sessions(&mut s, true);
+    assert!(s.e.wants_observation(s.now));
+    no_sessions(&mut s, false);
     assert!(!s.e.wants_observation(s.now));
 }
 
@@ -2879,15 +2880,16 @@ fn a_matching_session_is_brought_forward_instead_of_opened_twice() {
         s.run(1_000);
         assert_eq!((s.opened.len(), s.activated), (1, 1), "{via:?}");
         assert_eq!(s.finished.last().unwrap().1, Ok(Link::Usb));
-        // 指定了别的线路，就是要换。
+        // 指定不同线路也不能自动退出或另开窗口。
         s.screen("d1", Via::Once(Link::Wifi));
         s.run(1_000);
-        assert_eq!(s.opened.last().unwrap(), "vnc://192.168.1.20");
+        assert_eq!(s.opened.len(), 1);
+        assert_eq!(s.finished.last().unwrap().1, Err(FailReason::CheckWindow));
     }
 }
 
 #[test]
-fn a_session_closed_just_now_is_opened_again() {
+fn a_session_missing_once_is_not_opened_again() {
     let mut s = one();
     s.screen("d1", Via::Best);
     s.run(500);
@@ -2899,7 +2901,7 @@ fn a_session_closed_just_now_is_opened_again() {
     no_sessions(&mut s, true);
     s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
     s.run(500);
-    assert_eq!((s.opened.len(), s.activated), (2, 0));
+    assert_eq!((s.opened.len(), s.activated), (1, 0));
 }
 
 fn denied() -> Sim {
@@ -2991,88 +2993,50 @@ fn auto_open_reads_the_fingerprint_on_the_advertised_port() {
 
 // ---- 第五轮审查 ----
 
-/// Wi-Fi 会话还开着，改用有线已交给系统应用，正在等密码。
-fn signing_in_on_wire() -> Sim {
-    let mut s = one();
-    s.screen("d1", Via::Best);
-    s.run(500);
-    look(&mut s, "192.168.1.20", WIFI, 3);
-    s.plug();
-    s.observe("192.168.1.20", WIFI);
-    s.wire(0);
-    look(&mut s, "192.168.1.20", WIFI, 3);
-    s.opened.clear();
-    s.screen("d1", Via::Wired);
-    s.run(500);
-    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
-    s
-}
-
 #[test]
-fn the_old_session_does_not_hide_the_one_being_signed_in() {
-    let handed = SessionView::HandedOff { link: Link::Usb };
-    let mut s = signing_in_on_wire();
-    look(&mut s, "192.168.1.20", WIFI, 5);
-    assert_eq!((s.dev("d1").session, s.labels()[0].as_str()), (handed, "回到屏幕共享"));
-    s.screen("d1", Via::Wired);
-    s.run(500);
-    assert_eq!((s.opened.len(), s.activated), (1, 1), "不再多开一个登录窗口");
-    // 关掉旧的，新的仍在登录。
+fn repeated_recovery_waits_for_original_connection_and_does_not_steal_focus() {
+    let mut s = switching_an_old_session();
     no_sessions(&mut s, true);
-    s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
-    s.run(500);
-    assert_eq!((s.dev("d1").session, s.opened.len(), s.activated), (handed, 1, 2));
-    // 登录成功。
+    let a = s.cmd(Command::ConnectDefault).unwrap();
+    s.run(19_000);
+    let b = s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap();
+    assert_eq!(a, b);
+    let before = s.activated;
     s.observe("169.254.2.1", USB);
     assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Usb });
-    assert!(s.e.prior.is_empty());
+    assert_eq!(s.activated, before);
+    assert!(s.opened.is_empty());
 }
-
 #[test]
-fn switching_again_while_signing_in_keeps_track_of_the_old_session() {
-    // 又想用回 Wi-Fi：原来的还开着，回到它，不再多开。
-    let mut s = signing_in_on_wire();
-    look(&mut s, "192.168.1.20", WIFI, 1);
-    s.screen("d1", Via::Once(Link::Wifi));
-    s.run(500);
-    assert_eq!((s.dev("d1").session, s.opened.len(), s.activated), (SessionView::Observed { link: Link::Wifi }, 1, 1));
-
-    // 原来的已经关掉，就重新打开。
-    let mut s = signing_in_on_wire();
+fn confirmation_is_ignored_if_the_original_window_has_recovered() {
+    let mut s = switching_an_old_session();
     no_sessions(&mut s, true);
-    s.screen("d1", Via::Once(Link::Wifi));
-    s.run(3_000);
-    assert_eq!((s.opened.len(), s.activated), (2, 0));
-
-    // 再换一条线路没有成功，原来的会话照常显示，哪怕它的发现记录已经过期。
-    let mut s = signing_in_on_wire();
-    look(&mut s, "192.168.1.20", WIFI, 1);
-    s.lost("我的 Mac mini", WIFI);
-    s.screen("d1", Via::Once(Link::Thunderbolt));
+    s.screen("d1", Via::Best);
+    s.run(RECOVERY_LIMIT + 1);
+    let confirm = s.dev("d1").alternative.unwrap();
+    s.observe("192.168.1.20", WIFI);
+    s.cmd(confirm).unwrap();
     s.run(500);
-    look(&mut s, "192.168.1.20", WIFI, 2);
-    assert_eq!((s.dev("d1").session, s.opened.len()), (SessionView::Observed { link: Link::Wifi }, 1));
-}
-
-#[test]
-fn a_canceled_sign_in_returns_to_the_old_session() {
-    let mut s = signing_in_on_wire();
-    look(&mut s, "192.168.1.20", WIFI, 25);
-    assert_eq!((s.dev("d1").session, s.labels()[0].as_str()), (SessionView::Observed { link: Link::Wifi }, "改用有线"));
-
-    // 登录时线拔了，旧的会话还在用。
-    let mut s = signing_in_on_wire();
-    s.unplug();
-    look(&mut s, "192.168.1.20", WIFI, 2);
+    assert!(s.opened.is_empty());
+    s.lost("我的 Mac mini", WIFI);
+    s.observe("192.168.1.20", WIFI);
     assert_eq!(s.dev("d1").session, SessionView::Observed { link: Link::Wifi });
-
-    // 应用退出，两个会话都没了。
-    let mut s = signing_in_on_wire();
-    s.run(11_000);
+}
+#[test]
+fn canceling_recovery_does_not_grant_permission_to_reopen() {
+    let mut s = switching_an_old_session();
+    no_sessions(&mut s, true);
+    s.screen("d1", Via::Best);
+    s.cmd(Command::Cancel { device: "d1".into(), service: Service::Screen }).unwrap();
+    s.unplug();
+    s.run(10_000);
+    s.plug();
+    s.wire(0);
+    watch(&mut s, 60_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.dev("d1").failure, Some(FailReason::CheckWindow));
     no_sessions(&mut s, false);
     assert_eq!(s.dev("d1").session, SessionView::None);
-    s.run(31_000);
-    assert!(!s.e.wants_observation(s.now));
 }
 
 #[test]
@@ -3100,7 +3064,7 @@ fn a_failure_does_not_follow_the_user_to_another_network() {
 }
 
 #[test]
-fn a_dropped_session_is_let_go_after_a_while() {
+fn a_dropped_session_lasts_until_the_app_quits() {
     let mut s = one();
     s.plug();
     s.wire(0);
@@ -3115,10 +3079,9 @@ fn a_dropped_session_is_let_go_after_a_while() {
             s.run(3_000);
         }
     };
-    still_open(&mut s, DROP_KEEP / 2);
-    assert_eq!((s.snap().icon, s.labels()[0].as_str()), (Glyph::Dropped, "用 Wi‑Fi 继续"));
-    // 屏幕共享应用一直没退出。
-    still_open(&mut s, DROP_KEEP);
+    still_open(&mut s, 900_000);
+    assert_eq!((s.snap().icon, s.labels()[0].as_str()), (Glyph::Dropped, "恢复屏幕共享"));
+    no_sessions(&mut s, false);
     assert_eq!((s.snap().icon, s.labels()[0].as_str()), (Glyph::Wireless, "打开屏幕共享"));
     assert!(!s.e.wants_observation(s.now), "不再持续查看");
 }
@@ -3145,3 +3108,73 @@ fn macs_with_the_same_name_can_be_told_apart() {
 
 #[path = "engine_tunnel_tests.rs"]
 mod tunnel;
+
+#[test]
+fn wired_recovery_ignores_scoped_address_and_hands_off_once_after_nineteen_seconds() {
+    let mut s = auto();
+    s.cmd(Command::SetRoute { device: "d1".into(), route: Some(RoutePolicy::WiredOnly) }).unwrap();
+    s.plug();
+    s.found("mac0.local", "我的 Mac mini", USB, "fe80::2");
+    s.reachable("fe80::2", 4);
+    s.run(3_000);
+    let first = s.cmd(Command::ConnectDefault).unwrap();
+    s.run(12_000);
+    assert_eq!(s.cmd_from(Source::Shortcut, Command::ConnectDefault).unwrap(), first);
+    assert!(s.finished.is_empty() && s.opened.is_empty() && s.notices.is_empty());
+    s.run(4_000);
+    s.wire(0);
+    s.run(15_000);
+    assert_eq!(s.opened, ["vnc://169.254.2.1"]);
+    assert_eq!(s.finished, [(1, Ok(Link::Usb))]);
+}
+
+#[test]
+fn stopped_or_expired_request_is_not_revived_by_same_plug() {
+    for cancel in [true, false] {
+        let mut s = auto();
+        s.plug();
+        s.screen("d1", Via::Wired);
+        s.run(4_000);
+        if cancel {
+            s.cmd(Command::Cancel { device: "d1".into(), service: Service::Screen }).unwrap();
+        } else {
+            s.unplug();
+            s.plug();
+            s.run(26_100);
+        }
+        s.wire(0);
+        s.run(8_000);
+        assert_eq!(s.finished, [(1, Err(if cancel { FailReason::Canceled } else { FailReason::WireTimeout }))]);
+        assert!(s.opened.is_empty());
+    }
+}
+
+#[test]
+fn canceled_verification_cannot_satisfy_another_request_on_the_same_interface() {
+    let mut s = one();
+    s.screen("d1", Via::Best);
+    let Some(Session::Verifying { path, ticket, .. }) = s.e.sessions.get(&key("d1")).cloned() else { panic!() };
+    s.cmd(Command::Cancel { device: "d1".into(), service: Service::Screen }).unwrap();
+    s.screen("d1", Via::Best);
+    s.send(Event::Probed { path, generation: ticket, verify: true, outcome: Outcome::Ok { micros: 1 } });
+    assert!(s.opened.is_empty());
+    s.send(Event::ObservationFailed);
+    s.run(5_000);
+    assert!(s.opened.is_empty());
+    assert_eq!(s.dev("d1").failure, Some(FailReason::CheckWindow));
+}
+
+#[test]
+fn local_and_indirect_targets_are_never_screen_handoffs() {
+    let mut path = Path { link: Link::Usb, service: Service::Screen, addr: ip("169.254.1.2"), port: 5900, ifindex: USB };
+    for addr in ["::", "0.0.0.0", "127.0.0.1", "::ffff:127.0.0.1", "::1", "fe80::2", "224.0.0.1", "ff02::1"] {
+        path.addr = ip(addr);
+        assert_eq!(handoff::url(&path, None, None), None);
+    }
+    path.addr = ip("2001:db8::2");
+    assert_eq!(handoff::url(&path, None, None).as_deref(), Some("vnc://[2001:db8::2]"));
+    for link in [Link::Tailscale, Link::Other] {
+        path.link = link;
+        assert_eq!(handoff::url(&path, None, None), None);
+    }
+}
