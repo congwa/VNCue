@@ -192,6 +192,15 @@ export function TunnelSettings({ d }: { d: DeviceView }) {
   const names: Record<Service, string> = { screen: serviceName(lang, "screen"), ssh: t.sshTerminal, files: t.sharedFolders };
   return (
     <>
+      <h2 className="px-3.5 text-xs text-muted-foreground">{names.screen}</h2>
+      <Group>
+        <Row icon={icons.screen} title={t.autoReconnect} note={t.autoReconnectNote}>
+          <Switch aria-label={t.autoReconnect} checked={tunnel.autoReconnect} onCheckedChange={(on) => void run(act({ kind: "autoReconnect", device, on }))} />
+        </Row>
+        <Row icon={icons.screen} title={t.allowReconnect} note={t.allowReconnectNote}>
+          <Switch aria-label={t.allowReconnect} checked={tunnel.allowReconnect} onCheckedChange={(on) => void run(act({ kind: "allowReconnect", device, on }))} />
+        </Row>
+      </Group>
       <h2 className="px-3.5 text-xs text-muted-foreground">{t.sharedWithPeer}</h2>
       <Group>
         <Row icon="arrow" title={t.receiveFiles} note={t.receiveFilesNote}>

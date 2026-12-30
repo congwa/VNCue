@@ -1,4 +1,4 @@
-import type { CommandError, FailReason, InvalidInput, Lang, Link, PairError, PairStep, Reason, RoutePolicy, Service, TunnelProblem, TunnelState } from "./contract";
+import type { CommandError, FailReason, InvalidInput, Lang, Link, PairError, PairStep, Reason, ReconnectState, RoutePolicy, Service, TunnelProblem, TunnelState } from "./contract";
 import { shared } from "./shared";
 
 /** 菜单、通知和命令行也会用到的文案只写在 Rust 里，少一项这里就报错。 */
@@ -31,6 +31,7 @@ const zh = {
   addName: (name: string) => `添加并打开 ${name}`,
   // 连接
   returnTo: "回到",
+  expiryStatus: (state: ReconnectState) => ({off: "", manual: "需手动重连", waiting: "正在核对共享", armed: "到期可自动重连", reconnecting: "正在重新连接", handedOff: "请在屏幕共享中继续", media: "已观测到双向 UDP"})[state],
   waitingDirect: "正在等待直连恢复",
   showReason: "查看原因",
   copied: "已复制",
@@ -57,6 +58,10 @@ const zh = {
   openSharing: "打开“共享”设置",
   installPeerTitle: (name: string) => `在“${name}”上安装 VNCue？`,
   installPeerNote: "对方还没有 VNCue。会复制到它的“应用程序”并启动。",
+  autoReconnect: "到期后自动重连",
+  autoReconnectNote: "仅在前台另开一次，保留旧窗口。系统可能要求登录",
+  allowReconnect: "允许对方到期后重连",
+  allowReconnectNote: "仅在系统确认共享到期时告知对方，仍需通过系统认证",
   receiveFiles: "拖文件过来",
   receiveFilesNote: "存到“下载”",
   sharedWithPeer: "对方可以使用",
@@ -229,6 +234,7 @@ const en: Texts = {
   add: "Add",
   addName: (name) => `Add and open ${name}`,
   returnTo: "Return",
+  expiryStatus: (state: ReconnectState) => ({off: "", manual: "Manual reconnect", waiting: "Checking session", armed: "Ready to reconnect on expiry", reconnecting: "Reconnecting", handedOff: "Continue in Screen Sharing", media: "Bidirectional UDP observed"})[state],
   waitingDirect: "Waiting for the direct connection",
   showReason: "Show Reason",
   copied: "Copied",
@@ -380,6 +386,10 @@ const en: Texts = {
   openSharing: "Open Sharing Settings",
   installPeerTitle: (name) => `Install VNCue on “${name}”?`,
   installPeerNote: "The other Mac doesn’t have VNCue yet. It will be copied to its Applications folder and opened.",
+  autoReconnect: "Reconnect on expiry",
+  autoReconnectNote: "Open once in a new window while active. macOS may ask you to sign in.",
+  allowReconnect: "Allow this Mac to reconnect",
+  allowReconnectNote: "Report confirmed expiry only. macOS still handles authentication.",
   receiveFiles: "Send files here",
   receiveFilesNote: "Saved to Downloads",
   sharedWithPeer: "The other Mac can use",

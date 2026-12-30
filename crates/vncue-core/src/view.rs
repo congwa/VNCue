@@ -235,6 +235,20 @@ pub struct PortView {
     pub web: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum ReconnectState {
+    #[default]
+    Off,
+    Manual,
+    Waiting,
+    Armed,
+    Reconnecting,
+    HandedOff,
+    Media,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -251,6 +265,12 @@ pub struct TunnelView {
     /// 是否自动开放网页开发服务。
     pub web: bool,
     pub ports: Vec<PortView>,
+    #[serde(default)]
+    pub reconnect: ReconnectState,
+    #[serde(default)]
+    pub auto_reconnect: bool,
+    #[serde(default)]
+    pub allow_reconnect: bool,
     /// 是否收下对方拖过来的文件。
     pub receive: bool,
     /// 现在可以拖文件给对方。

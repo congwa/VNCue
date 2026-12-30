@@ -13,6 +13,7 @@ pub enum Source {
     Window,
     Cli,
     Notification,
+    Expiry,
     Plug,
 }
 
@@ -101,6 +102,15 @@ pub enum TunnelCommand {
     Copy {
         device: DeviceId,
         offer: String,
+    },
+    /// 控制端、被控端分别授权。
+    AutoReconnect {
+        device: DeviceId,
+        on: bool,
+    },
+    AllowReconnect {
+        device: DeviceId,
+        on: bool,
     },
     /// 是否收下对方拖过来的文件。
     Receive {

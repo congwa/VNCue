@@ -32,6 +32,12 @@ macro_rules! texts {
 texts! {
     OpenScreen: "打开屏幕共享", "Open Screen Sharing";
     Opening: "正在打开…", "Opening…";
+    RetryExpiry: "正在重新连接 · 取消", "Reconnecting… Cancel";
+    ExpiryArmed: "到期可自动重连", "Ready to reconnect on expiry";
+    ExpiryManual: "需手动重连", "Manual reconnect";
+    ExpiryWaiting: "正在核对共享", "Checking session";
+    ExpirySent: "请在屏幕共享中继续", "Continue in Screen Sharing";
+    ExpiryMedia: "已观测到双向 UDP", "Bidirectional UDP observed";
     OpenWhenReady: "接好后自动打开", "Open When Connected";
     OpenWhenWired: "插线后自动打开", "Open When Plugged In";
     Waiting: "停止等待", "Stop Waiting";

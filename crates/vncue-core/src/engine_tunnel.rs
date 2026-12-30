@@ -115,6 +115,11 @@ impl Tunnels {
 }
 
 impl Engine {
+    pub(super) fn control_conn(&self, device: &Device) -> Option<ConnId> {
+        let t = device.tunnel.as_ref().filter(|t| t.auto)?;
+        self.tunnels.machines.get(&t.pair)?.used()
+    }
+
     pub fn machine(&self) -> &str {
         &self.prefs.machine
     }
@@ -138,6 +143,7 @@ impl Engine {
 
     pub(super) fn on_tunnel(&mut self, event: TunnelEvent, now: Millis) {
         match event {
+            TunnelEvent::Expiry { conn, generation, message } => self.expiry_message(conn, generation, message, now),
             TunnelEvent::Local { local } => self.tunnels.local = local,
             TunnelEvent::Incoming { conn, pair } => {
                 let expected = self.tunnels.trials.get(&pair).map(|t| &t.tunnel);
@@ -649,6 +655,11 @@ impl Engine {
                 let (_, port) = self.entry(&device, &offer)?;
                 self.effects.push(Effect::Copy(entry_address(port)));
             }
+            TunnelCommand::AutoReconnect { device, on } => {
+                self.change_tunnel(&device, |t| t.auto_reconnect = on)?;
+                self.adopt_screen(&device, on, now);
+            }
+            TunnelCommand::AllowReconnect { device, on } => drop(self.change_tunnel(&device, |t| t.allow_reconnect = on)?),
             TunnelCommand::Receive { device, on } => drop(self.change_tunnel(&device, |t| t.receive = on)?),
             TunnelCommand::ShowSend => self.effects.push(Effect::Tunnel(TunnelEffect::ShowSend)),
             TunnelCommand::RetrySend => self.effects.push(Effect::Tunnel(TunnelEffect::RetrySend)),
@@ -1033,6 +1044,9 @@ impl Engine {
             shared: shared.collect(),
             web: tunnel.web,
             ports,
+            reconnect: self.reconnect_state(device),
+            auto_reconnect: tunnel.auto_reconnect,
+            allow_reconnect: tunnel.allow_reconnect,
             receive: tunnel.receive,
             accepts: offered().any(|o| o.id == DROP),
         })
@@ -1083,6 +1097,11 @@ pub fn compatible(protocol: u32) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum TunnelEvent {
+    Expiry {
+        conn: ConnId,
+        generation: u64,
+        message: crate::tunnel_wire::Expiry,
+    },
     /// 本机打开的服务。
     Local {
         local: LocalServices,
@@ -1163,6 +1182,11 @@ pub enum Proof {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TunnelEffect {
+    Expiry {
+        conn: ConnId,
+        generation: u64,
+        message: crate::tunnel_wire::Expiry,
+    },
     Dial {
         conn: ConnId,
         path: Path,

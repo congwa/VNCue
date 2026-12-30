@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::process::Command;
 use tokio::time::timeout;
+use vncue_core::engine::Inbound;
 use vncue_core::engine::{Echo, Viewer};
 use vncue_core::model::{Service, is_link_local_v6};
+use vncue_core::tunnel_wire::ScreenFlow;
 
 /// 系统的屏幕共享服务。有人连接时才启动，最后一个离开后过一会儿退出。
 const DAEMON: &str = "screensharingd";
@@ -28,6 +30,7 @@ const PINGS: usize = 3;
 /// 看这台 Mac 的都有谁，以及每条线路的耗时。`viewers` 为空表示没能读到。
 #[derive(Debug, Default)]
 pub struct Reading {
+    pub inbound: Option<Vec<Inbound>>,
     pub viewers: Option<Vec<Viewer>>,
     pub echoes: Vec<Echo>,
 }
@@ -66,14 +69,20 @@ pub async fn read(targets: Vec<(IpAddr, u32)>, serving: bool, may_ping: bool) ->
             Some(Echo { addr, ifindex, micros: ping.or(rtt)? })
         });
     }
-    Reading { viewers, echoes: tasks.join_all().await.into_iter().flatten().collect() }
+    let inbound = flows.map(|list| {
+        list.into_iter()
+            .filter_map(|f| f.inbound.map(|daemon| Inbound { daemon, flow: f.flow, ifindex: f.ifindex, watching: f.bytes >= WATCHING }))
+            .collect()
+    });
+    Reading { inbound, viewers, echoes: tasks.join_all().await.into_iter().flatten().collect() }
 }
 
 /// 一条已经建立的连接。
 #[derive(Debug, PartialEq)]
 struct Flow {
     /// 是别人连到这台 Mac 的屏幕共享服务。
-    inbound: bool,
+    inbound: Option<u32>,
+    flow: ScreenFlow,
     remote: IpAddr,
     ifindex: u32,
     bytes: u64,
@@ -82,7 +91,7 @@ struct Flow {
 
 fn viewers(flows: &[Flow]) -> Vec<Viewer> {
     let mut out: Vec<Viewer> = vec![];
-    for f in flows.iter().filter(|f| f.inbound && f.bytes >= WATCHING) {
+    for f in flows.iter().filter(|f| f.inbound.is_some() && f.bytes >= WATCHING) {
         let viewer = Viewer { remote: f.remote, ifindex: f.ifindex };
         if !out.contains(&viewer) {
             out.push(viewer);
@@ -112,21 +121,27 @@ fn parse(text: &str, index_of: impl Fn(&str) -> u32) -> Option<Vec<Flow>> {
     let column = |name: &str| names.iter().position(|n| *n == name);
     let (iface, state) = (column("interface")?, column("state")?);
     let (bytes_in, bytes_out, rtt) = (column("bytes_in")?, column("bytes_out")?, column("rtt_avg")?);
-    let mut inbound = false;
+    let mut inbound = None;
     let mut out = vec![];
     for line in lines {
         let fields: Vec<&str> = line.split(',').collect();
         let field = |at: usize| fields.get(at).copied().unwrap_or_default();
         let Some(pair) = field(0).strip_prefix("tcp4 ").or_else(|| field(0).strip_prefix("tcp6 ")) else {
-            inbound = field(0).rsplit_once('.').is_some_and(|(name, _)| name == DAEMON);
+            inbound = match field(0).rsplit_once('.') {
+                Some((DAEMON, pid)) => Some(pid.parse().ok()?),
+                _ => None,
+            };
             continue;
         };
         if field(state) != "Established" {
             continue;
         }
-        let Some((remote, _)) = pair.split_once("<->").and_then(|(_, remote)| endpoint(remote)) else { continue };
+        let (here, there) = pair.split_once("<->")?;
+        let (remote, port) = endpoint(there)?;
+        let flow = ScreenFlow { host: endpoint(here)?.into(), viewer: (remote, port).into() };
         let bytes = |at| field(at).parse::<u64>().unwrap_or(0);
         out.push(Flow {
+            flow,
             inbound,
             remote,
             ifindex: index_of(field(iface)),
@@ -254,6 +269,8 @@ tcp4 192.0.2.10:52000<->192.0.2.40:5900,en0,Established,70000,70000,12.00 ms,
     fn only_real_viewers_count() {
         // 测线路和已经断开的不算，同一台的几条连接算一次，自己去控制别人的不算。
         let want = [Viewer { remote: ip("192.0.2.24"), ifindex: 4 }, Viewer { remote: ip("fe80::2"), ifindex: 6 }];
+        assert_eq!(sample()[0].inbound, Some(64750));
+        assert_eq!(sample()[0].flow.viewer.port(), 51000);
         assert_eq!(viewers(&sample()), want);
     }
 
@@ -289,7 +306,7 @@ tcp4 192.0.2.10:52000<->192.0.2.40:5900,en0,Established,70000,70000,12.00 ms,
         server.read_exact(&mut [0; 20_000]).unwrap();
         let flows = flows(&[std::process::id() as i32]).await.expect("能读到");
         let mine: Vec<_> = flows.iter().filter(|f| f.remote.is_loopback() && f.bytes >= 20_000).collect();
-        assert!(!mine.is_empty() && mine.iter().all(|f| !f.inbound && f.ifindex != 0), "{flows:?}");
+        assert!(!mine.is_empty() && mine.iter().all(|f| f.inbound.is_none() && f.ifindex != 0), "{flows:?}");
     }
 
     #[tokio::test]

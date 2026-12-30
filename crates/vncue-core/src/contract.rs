@@ -53,6 +53,7 @@ fn generated() -> String {
         OfferView,
         ShareView,
         PortView,
+        ReconnectState,
         TunnelView,
         SendingView,
         PairStep,

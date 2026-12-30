@@ -16,6 +16,8 @@
 
 - Connects by device name and updates the IP address when it changes.
 - Screen Sharing goes directly to the other Mac over a data cable, Ethernet or local Wi-Fi. Wired Only prevents automatic fallback to Wi-Fi.
+- [Reconnect on expiry](docs/en/guide.md#reconnect-on-expiry) is opt-in on both Macs. VNCue can try once while Screen Sharing is active. macOS may ask you to sign in again.
+
 - Opens Screen Sharing, an SSH terminal and shared folders from one menu.
 - Saves several Macs.
 - With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself. Web dev servers on the other Mac show up automatically, one click away.

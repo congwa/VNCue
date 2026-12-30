@@ -559,15 +559,18 @@ impl Runtime {
         }
         let (handle, reading, may_ping) = (self.handle.clone(), self.reading.clone(), self.engine.may_ping());
         tokio::spawn(async move {
-            let live::Reading { viewers, echoes } = live::read(targets, serving, may_ping).await;
+            let live::Reading { inbound, viewers, echoes } = live::read(targets, serving, may_ping).await;
             reading.store(false, Ordering::Release);
+            handle.event(Event::Inbound { flows: inbound });
             handle.event(Event::Live { viewers, echoes });
         });
     }
 
     fn observe(&mut self) {
-        let event = match sessions::observe() {
-            Some((seen, app_running)) => Event::Sessions { seen, app_running },
+        let event = match sessions::sample() {
+            Some(sessions::Sample { seen, app_running, flow, owner, foreground }) => {
+                Event::ScreenSample { seen, app_running, flow, owner, foreground }
+            }
             None => Event::ObservationFailed,
         };
         self.engine.handle(event, now());
@@ -672,8 +675,27 @@ impl Runtime {
                     handle.event(Event::Probed { path, generation, verify, outcome });
                 });
             }
-            Effect::Open { request, path, url, .. } => {
-                on_main(move || open::open(path.service, &url, move |ok| handle.event(Event::Opened { request, ok })));
+            Effect::ReadExpiry { ticket, daemon } => {
+                tokio::spawn(async move {
+                    let confirmed = vncue_macos::expiry::confirmed(daemon).await;
+                    handle.event(Event::ExpiryRead { ticket, confirmed });
+                });
+            }
+            Effect::Open { request, path, url, expired, .. } => {
+                on_main(move || {
+                    let done = move |ok| handle.event(Event::Opened { request, ok });
+                    if let Some((owner, until)) = expired {
+                        if power::locked()
+                            || !matches!(sessions::sample(), Some(s) if s.foreground==Some(owner) && s.seen.is_empty())
+                            || now() >= until
+                        {
+                            return done(false);
+                        }
+                        open::reopen_screen(&url, done);
+                    } else {
+                        open::open(path.service, &url, done);
+                    }
+                });
             }
             Effect::ActivateIfFrontmost => on_main(|| {
                 if objc2_app_kit::NSRunningApplication::currentApplication().isActive() {
@@ -803,6 +825,7 @@ impl Runtime {
                     .devices
                     .iter()
                     .map(|d| StatusLine {
+                        reconnect: d.tunnel.as_ref().map(|t| t.reconnect).unwrap_or_default(),
                         session: d.session,
                         name: d.label(),
                         is_default: d.is_default,

@@ -60,6 +60,15 @@ Click More on the Mac's page. Changes are saved as you make them.
 
 The user name, SSH port, shared folder and Tailscale are under Connection. You normally don't need to fill them in. Gray text shows what VNCue uses by itself: after pairing, that's the user name from pairing. If you haven't paired and the two Macs have different user names, enter the other Mac's so SSH Terminal doesn't ask. It doesn't affect signing in to Screen Sharing.
 
+## Reconnect on expiry
+
+In More for the same pair, turn on “Reconnect on expiry” on the viewer and “Allow this Mac to reconnect” on the host. Both default to off. Start a direct High Performance session from VNCue or enable the viewer option during an existing session. Keep both Macs unlocked, the pair connected and a single Screen Sharing session in front. See Diagnostics or the `reconnect` field in `vncue status --json`.
+
+- `armed` means both Macs matched the connection and bidirectional UDP was observed. Elapsed time alone never triggers a reconnect.
+- Only after the host confirms system expiry and the old connection is gone can VNCue verify the same direct route and open it once with both permissions. Choose Cancel while reconnecting. A request already sent to macOS cannot be recalled.
+- `handedOff` means macOS accepted the request. Sign in or choose a mode in Screen Sharing if prompted. TCP, bidirectional UDP and a usable desktop are separate observations. VNCue requests a new app instance. The ended window stays open until you close it. macOS controls display and full-screen placement.
+- With missing evidence, background use, sleep, a lock, a route change or unpairing, recover manually. Manual connections also work with a single installation.
+
 ## The SSH fingerprint changed
 
 VNCue uses the SSH fingerprint to confirm that a new address still belongs to the same Mac. Pairing or connecting for the first time records it for you. Without pairing, the other Mac needs Remote Login turned on for this.

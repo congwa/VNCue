@@ -5,6 +5,7 @@ use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use vncue_core::engine::Seen;
 use vncue_core::model::Service;
+use vncue_core::tunnel_wire::ScreenFlow;
 
 const PROC_PIDFDSOCKETINFO: i32 = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
@@ -28,12 +29,39 @@ mod layout {
 
 /// 当前屏幕共享应用是否在运行，以及它正在连接的地址。
 pub fn observe() -> Option<(Vec<Seen>, bool)> {
+    sample().map(|s| (s.seen, s.app_running))
+}
+
+pub struct Sample {
+    pub seen: Vec<Seen>,
+    pub app_running: bool,
+    pub flow: Option<ScreenFlow>,
+    pub owner: Option<i32>,
+    pub foreground: Option<i32>,
+}
+
+pub fn sample() -> Option<Sample> {
     let pids = open::running_pids(Service::Screen);
     let mut seen = vec![];
+    let mut owner = None;
+    let mut flow = None;
     for pid in &pids {
-        seen.extend(try_sockets(*pid)?.iter().filter_map(endpoint));
+        for socket in try_sockets(*pid)? {
+            if let Some(target) = endpoint(&socket) {
+                owner = Some(*pid);
+                flow = Some(ScreenFlow {
+                    viewer: (socket.ip(layout::LOCAL_ADDR), socket.port(layout::LOCAL_PORT)).into(),
+                    host: (target.remote, target.port).into(),
+                });
+                seen.push(target);
+            }
+        }
     }
-    Some((seen, !pids.is_empty()))
+    if seen.len() != 1 {
+        owner = None;
+        flow = None;
+    }
+    Some(Sample { seen, app_running: !pids.is_empty(), flow, owner, foreground: open::foreground_screen() })
 }
 
 pub(crate) fn sockets(pid: i32) -> Vec<Raw> {

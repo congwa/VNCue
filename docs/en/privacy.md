@@ -8,6 +8,8 @@ Screen diagnostics use nettop locally to sample UDP endpoints and byte counters 
 
 VNCue also uses nettop locally to read Screen Sharing's TCP connections: the other Mac's address, the interface, byte counts and round-trip time. This shows who is controlling this Mac and the live latency. It is read only while Screen Sharing is in use and is not saved. Screen content is not read.
 
+With reconnect on expiry enabled, the viewer also samples bidirectional UDP counts after connection and checks whether Screen Sharing is active. The paired SSH control stream compares both TCP endpoints and carries temporary identifiers, consent responses and the expiry result. Only when the sole bound viewer leaves does the host query the last 12 seconds of system logs for specific processes and events. VNCue neither stores nor transmits those logs or activity IDs and requests no extra system privileges. Only the two device preferences persist.
+
 ## Network access
 
 - **Local network**: finds Macs that offer Screen Sharing, Remote Login or File Sharing, and tests whether your saved Macs can be reached. It does not scan address ranges.

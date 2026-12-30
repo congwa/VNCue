@@ -187,9 +187,15 @@ describe("隧道", () => {
     expect(screen.getByText("node 3000")).toBeTruthy();
   });
 
-  it("可以关掉接收对方拖来的文件", async () => {
+  it("重连的两项授权互相独立，且不改变文件接收", async () => {
     const { user, fake } = await open("tunnel");
     await user.click(button("更多"));
+    for (const [name,kind] of [["到期后自动重连","autoReconnect"],["允许对方到期后重连","allowReconnect"]] as const) {
+      const toggle = screen.getByRole("switch", {name});
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      await user.click(toggle);
+      expect(last(fake)).toEqual({type:"tunnel",action:{kind,device:"mac-mini",on:true}});
+    }
     const receive = screen.getByRole("switch", { name: "拖文件过来" });
     expect(receive.getAttribute("aria-checked")).toBe("true");
     await user.click(receive);

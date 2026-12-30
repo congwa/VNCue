@@ -67,6 +67,28 @@ pub struct Open {
     pub open: String,
 }
 
+/// 从观看者到共享端的 TCP 四元组，仅用于和本机观测比对，不能用来打开连接。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenFlow {
+    pub viewer: std::net::SocketAddr,
+    pub host: std::net::SocketAddr,
+}
+
+/// 仅在原配对控制流内有效。每次绑定都有新的编号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Expiry {
+    Query,
+    Available,
+    Stop,
+    Bind { flow: ScreenFlow },
+    Bound,
+    Overdue,
+    Check,
+    Confirmed,
+    Revoked,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum Control {
@@ -84,6 +106,10 @@ pub enum Control {
     Host {
         host: String,
         name: String,
+    },
+    ExpiryV1 {
+        generation: u64,
+        message: Expiry,
     },
     Ping,
     Unpair,

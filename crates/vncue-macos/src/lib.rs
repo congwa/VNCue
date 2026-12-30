@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod dnssd;
+pub mod expiry;
 pub mod keyscan;
 pub mod listeners;
 pub mod live;

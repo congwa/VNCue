@@ -1,4 +1,4 @@
-//! 仅在查看诊断时取两次系统 UDP 计数，不读取载荷，也不据此改变连接。
+//! 在诊断或核对到期恢复资格时取两次系统 UDP 计数，不读取载荷。
 use crate::{live::endpoint, net, sessions};
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 use tokio::{process::Command, time::timeout};

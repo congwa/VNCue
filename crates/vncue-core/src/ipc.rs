@@ -121,6 +121,8 @@ pub enum ErrorCode {
 #[serde(rename_all = "camelCase")]
 pub struct StatusLine {
     #[serde(default)]
+    pub reconnect: crate::view::ReconnectState,
+    #[serde(default)]
     pub session: crate::view::SessionView,
     pub name: String,
     pub is_default: bool,

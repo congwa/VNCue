@@ -48,6 +48,7 @@ pub type Stream = BufReader<Compat<yamux::Stream>>;
 type Opener = mpsc::Sender<oneshot::Sender<yamux::Stream>>;
 
 enum Order {
+    Expiry(u64, vncue_core::tunnel_wire::Expiry),
     Services(Vec<Served>),
     Drain,
     /// 告诉对方已经解除，然后关闭。
@@ -167,6 +168,7 @@ impl Tunnels {
     /// 须在 tokio 运行时中调用。与配对和打开应用有关的动作不在这里处理。
     pub fn execute(&self, effect: TunnelEffect) {
         match effect {
+            TunnelEffect::Expiry { conn, generation, message } => self.order(conn, Order::Expiry(generation, message)),
             TunnelEffect::Dial { conn, path, tunnel } => self.dial(conn, path, *tunnel),
             TunnelEffect::Accept { conn, peer, .. } => {
                 if let Some(accept) = self.lock().conns.get_mut(&conn).and_then(|c| c.accept.take()) {
@@ -424,6 +426,7 @@ impl Tunnels {
             }
             tokio::select! {
                 order = orders.recv() => match order {
+                    Some(Order::Expiry(generation, message)) => outbox.push(Control::ExpiryV1 { generation, message }),
                     Some(Order::Services(served)) => outbox.push(services(served)),
                     Some(Order::Drain) => {
                         draining = Some(Instant::now());
@@ -446,6 +449,7 @@ impl Tunnels {
                     let Some(line) = line else { break DownReason::Lost };
                     heard = Instant::now();
                     match serde_json::from_str(&line) {
+                        Ok(Control::ExpiryV1 { generation, message }) => (self.0.send)(TunnelEvent::Expiry { conn: about.conn, generation, message }),
                         Ok(Control::Services { offers }) => (self.0.send)(TunnelEvent::Offers { conn: about.conn, offers }),
                         Ok(Control::Host { host, name }) => (self.0.send)(TunnelEvent::Host { conn: about.conn, host, name }),
                         Ok(Control::Unpair) => {
