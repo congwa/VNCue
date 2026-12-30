@@ -92,6 +92,9 @@ fn show(page: Page, device: Option<&str>) -> Command {
 fn primary_item(s: &Snapshot, d: &DeviceView) -> Item {
     let lang = s.facts.lang;
     let (label, symbol): (String, _) = match d.primary {
+        _ if d.tunnel.as_ref().is_some_and(|t| t.reconnect == crate::view::ReconnectState::Reconnecting) => {
+            (lang.t(T::RetryExpiry).into(), "clock")
+        }
         Primary::Open => (lang.t(T::OpenScreen).into(), "display"),
         Primary::Opening => (lang.t(T::Opening).into(), "display"),
         Primary::OpenWhenReady { armed: false } => (lang.t(T::OpenWhenReady).into(), "display"),

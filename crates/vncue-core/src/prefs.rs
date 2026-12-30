@@ -79,6 +79,8 @@ pub struct Tunnel {
     pub web: bool,
     pub allowed: Vec<AllowedPort>,
     /// 是否收下对方拖过来的文件。
+    pub auto_reconnect: bool,
+    pub allow_reconnect: bool,
     pub receive: bool,
     /// 每项服务上次用的入口端口。
     pub entries: BTreeMap<String, u16>,
@@ -96,6 +98,8 @@ impl Default for Tunnel {
             hidden: vec![],
             web: true,
             allowed: vec![],
+            auto_reconnect: false,
+            allow_reconnect: false,
             receive: true,
             entries: BTreeMap::new(),
         }

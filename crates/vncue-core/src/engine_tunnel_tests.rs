@@ -778,3 +778,227 @@ fn rfb_discovery_withdraws_only_the_matching_custom_port() {
     r.local(true, &[(6012, "screensharingd"), (5900, "node"), (5173, "node")]);
     assert!(r.device().tunnel.unwrap().ports.iter().all(|p| p.port == 5173));
 }
+
+mod expiry {
+    use super::*;
+    use crate::tunnel_wire::Expiry;
+
+    fn flow() -> ScreenFlow {
+        ScreenFlow { viewer: (ip("192.168.1.10"), 51234).into(), host: (ip(MAC), 5900).into() }
+    }
+
+    fn sample(connected: bool, active: bool) -> Event {
+        let seen = if connected { vec![Seen { remote: ip(MAC), port: 5900, service: Service::Screen, ifindex: WIFI }] } else { vec![] };
+        Event::ScreenSample {
+            seen,
+            owner: connected.then_some(11),
+            foreground: active.then_some(11),
+            app_running: true,
+            flow: connected.then(flow),
+        }
+    }
+
+    fn message(conn: u64, generation: u64, message: Expiry) -> Event {
+        Event::Tunnel { event: TunnelEvent::Expiry { conn, generation, message } }
+    }
+
+    fn state(r: &Rig) -> ReconnectState {
+        r.device().tunnel.unwrap().reconnect
+    }
+
+    fn ready() -> (Rig, u64, u64) {
+        let mut r = Rig::paired();
+        let conn = r.connect();
+        let mut record = ssh_record();
+        record.key.service = Service::Screen;
+        record.port = 5900;
+        r.send(Event::Found { record });
+        let device = r.device().config.id;
+        r.send(sample(true, true));
+        assert_eq!(state(&r), ReconnectState::Off);
+        r.run(TunnelCommand::AutoReconnect { device: device.clone(), on: true }).unwrap();
+        r.send(sample(true, true));
+        let generation = r
+            .acts
+            .iter()
+            .find_map(|e| match e {
+                TunnelEffect::Expiry { conn: c, generation, message: Expiry::Query } if *c == conn => Some(*generation),
+                _ => None,
+            })
+            .expect("应绑定用户已接管的会话");
+        assert!(!r.acts.iter().any(|e| matches!(e, TunnelEffect::Expiry { message: Expiry::Bind { .. }, .. })));
+        r.send(message(conn, generation, Expiry::Available));
+        assert!(r.acts.iter().any(|e| matches!(e,TunnelEffect::Expiry{message:Expiry::Bind{flow:f},..} if *f==flow())));
+        r.send(message(conn, generation, Expiry::Bound));
+        assert_eq!(state(&r), ReconnectState::Waiting);
+        let spot = r.e.observed_screen(&device).unwrap();
+        r.send(Event::Media {
+            device,
+            spot,
+            activity: Some(MediaActivity {
+                local: "192.168.1.10".into(),
+                remote: MAC.into(),
+                iface: "en0".into(),
+                ports: vec![5900],
+                received: 1,
+                sent: 1,
+            }),
+        });
+        assert_eq!(state(&r), ReconnectState::Armed);
+        r.acts.clear();
+        (r, conn, generation)
+    }
+
+    fn expired(early: bool) -> (Rig, u64, u64, Event) {
+        let (mut r, conn, generation) = ready();
+        let overdue = message(conn, generation, Expiry::Overdue);
+        if early {
+            r.send(overdue.clone())
+        }
+        r.send(sample(false, true));
+        for _ in 0..3 {
+            r.send(overdue.clone())
+        }
+        assert!(r.acts.is_empty());
+        r.now += 3000;
+        r.send(sample(false, true));
+        assert!(matches!(r.acts.as_slice(), [TunnelEffect::Expiry { message: Expiry::Check, .. }]));
+        r.e.handle(message(conn, generation, Expiry::Confirmed), r.now);
+        let probe =
+            r.e.take_effects()
+                .into_iter()
+                .find_map(|e| match e {
+                    Effect::Probe { verify: true, path, generation } => {
+                        Some(Event::Probed { path, verify: true, generation, outcome: Outcome::Ok { micros: 222 } })
+                    }
+                    _ => None,
+                })
+                .expect("先复核 RFB");
+        (r, conn, generation, probe)
+    }
+
+    #[test]
+    fn expiry_opens_once_in_either_order() {
+        for early in [true, false] {
+            let (mut r, conn, generation, probe) = expired(early);
+            r.e.handle(sample(false, true), r.now);
+            for _ in 0..3 {
+                r.e.handle(message(conn, generation, Expiry::Confirmed), r.now);
+                r.e.handle(probe.clone(), r.now);
+            }
+            let opens: Vec<_> =
+                r.e.take_effects()
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        Effect::Open { url, request, expired: Some((11, _)), .. } => Some((request, url)),
+                        _ => None,
+                    })
+                    .collect();
+            assert_eq!(opens.len(), 1);
+            assert!(opens[0].1.starts_with("vnc://192.168.1.20"));
+            r.send(Event::Opened { request: opens[0].0, ok: true });
+            assert_eq!(state(&r), ReconnectState::HandedOff);
+            r.send(sample(true, true));
+            assert_eq!(state(&r), ReconnectState::Waiting);
+            r.send(message(conn, generation, Expiry::Overdue));
+            assert_eq!(state(&r), ReconnectState::Waiting);
+        }
+    }
+
+    #[test]
+    fn expiry_late_probe_cannot_override_stop_or_another_session() {
+        for mode in 0..11 {
+            let (mut r, conn, generation, probe) = expired(false);
+            let device = r.device().config.id;
+            match mode {
+                0 => {
+                    r.e.command(Source::Menu, Command::Cancel { device, service: Service::Screen }, r.now).unwrap();
+                }
+                1 => r.send(Event::Woke),
+                2 => r.send(Event::Locked { locked: true }),
+                3 => r.send(Event::ObservationFailed),
+                4 => r.send(sample(true, true)),
+                5 => r.send(sample(false, false)),
+                6 => r.send(message(conn, generation, Expiry::Revoked)),
+                7 => r.tunnel(TunnelEvent::Down { conn, reason: DownReason::Lost }),
+                8 => {
+                    r.run(TunnelCommand::AutoReconnect { device, on: false }).unwrap();
+                }
+                9 => r.send(Event::ScreenSample { seen: vec![], app_running: true, owner: None, foreground: Some(22), flow: None }),
+                _ => r.now += 12000,
+            }
+            r.e.handle(probe, r.now);
+            assert!(!r.e.take_effects().iter().any(|e| matches!(e, Effect::Open { .. })), "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn expiry_never_opens_on_time_or_unrelated_reports() {
+        let (mut r, conn, generation) = ready();
+        for _ in 0..9601 {
+            r.now += 3000;
+            r.send(sample(true, true));
+        }
+        assert_eq!(state(&r), ReconnectState::Armed);
+        r.send(sample(false, true));
+        r.send(message(conn + 1, generation, Expiry::Overdue));
+        r.send(message(conn, generation + 1, Expiry::Overdue));
+        r.send(message(conn, generation, Expiry::Confirmed));
+        for _ in 0..5 {
+            r.now += 3000;
+            r.send(sample(false, true));
+        }
+        assert!(!r.acts.iter().any(|a| matches!(a, TunnelEffect::Expiry { message: Expiry::Check, .. })));
+        assert_eq!(state(&r), ReconnectState::Manual);
+    }
+
+    #[test]
+    fn expiry_host_requires_continuity_consent_and_current_evidence() {
+        for mode in 0..6 {
+            let mut r = Rig::paired();
+            let conn = r.connect();
+            let device = r.device().config.id;
+            let flow = ScreenFlow { viewer: (ip(MAC), 51234).into(), host: (ip("192.168.1.10"), 5900).into() };
+            let screen = Inbound { flow, daemon: 42, ifindex: WIFI, watching: true };
+            let inbound = |n| Event::Inbound { flows: Some(vec![screen; n]) };
+            r.send(inbound(1));
+            let bind = message(conn, 123, Expiry::Bind { flow });
+            r.send(bind.clone());
+            assert!(!r.acts.iter().any(|a| matches!(a, TunnelEffect::Expiry { .. })));
+            r.run(TunnelCommand::AllowReconnect { device: device.clone(), on: true }).unwrap();
+            r.send(bind);
+            assert!(r.acts.iter().any(|a| matches!(a, TunnelEffect::Expiry { message: Expiry::Bound, .. })));
+            for _ in 0..6 {
+                r.now += 3000;
+                r.send(inbound(1))
+            }
+            match mode {
+                1 => r.send(inbound(2)),
+                2 => r.send(Event::Inbound { flows: None }),
+                3 => r.now += 12000,
+                _ => {}
+            }
+            r.e.handle(inbound(0), r.now);
+            let ticket = r.e.take_effects().into_iter().find_map(|e| match e {
+                Effect::ReadExpiry { ticket, daemon: 42 } => Some(ticket),
+                _ => None,
+            });
+            if matches!(mode, 1..=3) {
+                assert!(ticket.is_none());
+                continue;
+            }
+            let ticket = ticket.unwrap();
+            if mode == 4 {
+                r.run(TunnelCommand::AllowReconnect { device, on: false }).unwrap();
+            }
+            for _ in 0..3 {
+                r.send(Event::ExpiryRead { ticket, confirmed: mode != 5 });
+                r.send(message(conn, 123, Expiry::Check))
+            }
+            for msg in [Expiry::Overdue, Expiry::Confirmed] {
+                let count = r.acts.iter().filter(|a| matches!(a,TunnelEffect::Expiry{message,..} if *message==msg)).count();
+                assert_eq!(count, usize::from(mode == 0));
+            }
+        }
+    }
+}

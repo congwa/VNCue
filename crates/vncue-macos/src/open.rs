@@ -32,6 +32,16 @@ fn scheme(service: Service) -> &'static str {
 
 /// `done` 只说明系统应用有没有接收请求，不代表登录成功。
 pub fn open(service: Service, url: &str, done: impl FnOnce(bool) + Send + 'static) {
+    open_url(service, url, false, done)
+}
+
+/// 系统可能把普通打开合并到已结束的窗口，随后直接丢弃新请求。
+/// 使用系统支持的新实例，不碰旧窗口，不携带登录信息。
+pub fn reopen_screen(url: &str, done: impl FnOnce(bool) + Send + 'static) {
+    open_url(Service::Screen, url, true, done)
+}
+
+fn open_url(service: Service, url: &str, fresh: bool, done: impl FnOnce(bool) + Send + 'static) {
     // 协议和目标应用一一对应，不接受其他组合。
     if !url.starts_with(scheme(service)) {
         return done(false);
@@ -52,6 +62,7 @@ pub fn open(service: Service, url: &str, done: impl FnOnce(bool) + Send + 'stati
     });
     let urls = NSArray::from_retained_slice(&[url]);
     let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setCreatesNewApplicationInstance(fresh);
     workspace.openURLs_withApplicationAtURL_configuration_completionHandler(&urls, &app, &config, Some(&block));
 }
 
@@ -60,7 +71,18 @@ fn running(service: Service) -> Vec<Retained<NSRunningApplication>> {
 }
 
 pub fn activate(service: Service) -> bool {
-    running(service).first().is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows))
+    let apps = running(service);
+    let target = if service == Service::Screen && apps.len() > 1 {
+        let owner = crate::sessions::sample().and_then(|s| s.owner);
+        apps.iter().find(|app| Some(app.processIdentifier()) == owner)
+    } else {
+        None
+    };
+    target.or_else(|| apps.first()).is_some_and(|app| app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows))
+}
+
+pub fn foreground_screen() -> Option<i32> {
+    running(Service::Screen).iter().find(|app| app.isActive()).map(|app| app.processIdentifier())
 }
 
 pub fn running_pids(service: Service) -> Vec<i32> {

@@ -49,11 +49,11 @@ export function DevicePage({ d }: { d: DeviceView }) {
     : d.failure
       ? failureText(lang, "screen", d.failure)
       : d.primary.kind === "openWhenReady" && d.primary.armed
-        ? t.waitingDirect
+        ? (d.tunnel?.reconnect === "reconnecting" ? t.expiryStatus("reconnecting") : t.waitingDirect)
         : d.session.kind === "observed"
           ? t.inUse
           : d.session.kind === "handedOff"
-            ? t.handedOff
+            ? (d.tunnel?.reconnect === "handedOff" ? t.expiryStatus("handedOff") : t.handedOff)
             : paired
               ? t.justPaired
               : null;

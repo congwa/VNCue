@@ -34,7 +34,7 @@ web: boolean, allowed: Array<AllowedPort>,
 /**
  * 是否收下对方拖过来的文件。
  */
-receive: boolean,
+autoReconnect: boolean, allowReconnect: boolean, receive: boolean,
 /**
  * 每项服务上次用的入口端口。
  */
@@ -98,7 +98,7 @@ export type Via = { "kind": "best" } | { "kind": "wired" } | { "kind": "once", "
 
 export type Page = "home" | "find" | "all" | "device" | "diagnose" | "settings" | "about";
 
-export type TunnelCommand = { "kind": "pair", device: string, user: string | null, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "web", device: string, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, } | { "kind": "receive", device: string, on: boolean, } | { "kind": "showSend" } | { "kind": "retrySend" } | { "kind": "cancelSend" } | { "kind": "showReceived" };
+export type TunnelCommand = { "kind": "pair", device: string, user: string | null, } | { "kind": "cancelPair", device: string, } | { "kind": "installPeer", device: string, } | { "kind": "unpair", device: string, } | { "kind": "auto", device: string, on: boolean, } | { "kind": "retry", device: string, } | { "kind": "share", device: string, service: Service, on: boolean, } | { "kind": "web", device: string, on: boolean, } | { "kind": "allow", device: string, port: number, program: string, on: boolean, } | { "kind": "open", device: string, offer: string, } | { "kind": "copy", device: string, offer: string, } | { "kind": "autoReconnect", device: string, on: boolean, } | { "kind": "allowReconnect", device: string, on: boolean, } | { "kind": "receive", device: string, on: boolean, } | { "kind": "showSend" } | { "kind": "retrySend" } | { "kind": "cancelSend" } | { "kind": "showReceived" };
 
 export type Command = { "type": "connect", device: string, service: Service, via: Via, } | { "type": "connectDefault" } | { "type": "confirmClosed", device: string, } | { "type": "cancel", device: string, service: Service, } | { "type": "startSearch" } | { "type": "refresh" } | { "type": "copyAddress", device: string, service: Service, } | { "type": "copySshCommand", device: string, } | { "type": "addDevice", host: string, } | { "type": "addManual", host: string, name: string, } | { "type": "saveDevice", device: string, baseRev: number, draft: DeviceDraft, } | { "type": "setDefault", device: string, } | { "type": "setAutoOpen", device: string, on: boolean, } | { "type": "setRoute", device: string, route: RoutePolicy | null, } | { "type": "rename", device: string, name: string, } | { "type": "remove", device: string, } | { "type": "confirmIdentity", device: string, host: string, } | { "type": "rejectIdentity", device: string, } | { "type": "copyKeyCommand" } | { "type": "scanFingerprint", device: string, } | { "type": "trustFingerprint", device: string, fingerprint: string, } | { "type": "change", change: SettingChange, } | { "type": "resetSettings" } | { "type": "watch", viewing: string | null, device: string | null, service: Service, nearby: boolean, } | { "type": "openWindow", page: Page, device: string | null, } | { "type": "openPrivacySettings" } | { "type": "openLoginSettings" } | { "type": "openSharingSettings" } | { "type": "installCli" } | { "type": "tunnel", action: TunnelCommand, } | { "type": "refreshTailnet" } | { "type": "checkUpdate" } | { "type": "downloadUpdate" } | { "type": "installUpdate", now: boolean, } | { "type": "cancelUpdate" } | { "type": "manualDownload" } | { "type": "quit" };
 
@@ -146,6 +146,8 @@ export type PortView = { port: number, program: string, allowed: boolean, runnin
  */
 web: boolean, };
 
+export type ReconnectState = "off" | "manual" | "waiting" | "armed" | "reconnecting" | "handedOff" | "media";
+
 export type TunnelView = { auto: boolean, state: TunnelState, problem: TunnelProblem | null,
 /**
  * 走哪条线路。由对方连过来时不知道。
@@ -162,7 +164,7 @@ shared: Array<ShareView>,
 /**
  * 是否自动开放网页开发服务。
  */
-web: boolean, ports: Array<PortView>,
+web: boolean, ports: Array<PortView>, reconnect: ReconnectState, autoReconnect: boolean, allowReconnect: boolean,
 /**
  * 是否收下对方拖过来的文件。
  */

@@ -2,6 +2,10 @@
 
 [简体中文](../troubleshooting.md)
 
+## Screen Sharing says the session ended
+
+Check the reconnect state in Diagnostics. If manual recovery is needed, inspect and close the old window before reconnecting. A manual stop, an older peer or missing system evidence prevents automatic opening. Complete any sign-in, sharing approval or High Performance selection in Screen Sharing. Leave system privacy indicators enabled.
+
 ## macOS says it cannot open VNCue
 
 VNCue is not notarized by Apple. This normally doesn’t happen with the npm version. If you used a disk image and trust its source, open System Settings › Privacy & Security, find VNCue near the bottom and click Open Anyway.

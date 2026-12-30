@@ -90,6 +90,7 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
             <TunnelStatus d={d} />
             <RowButton icon="info" onClick={() => go("diagnose", d.config.id, "details")}>
               {t.details}{service === "screen" && ` · ${diagnosis.media ? "UDP ↓↑" : t.mediaUnknown}`}
+              {service === "screen" && d.tunnel?.autoReconnect && ` · ${t.expiryStatus(d.tunnel.reconnect)}`}
             </RowButton>
           </Group>
         </>

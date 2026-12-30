@@ -71,6 +71,19 @@ pub fn status(devices: &[StatusLine], lang: Lang, color: bool) -> String {
             SessionView::HandedOff { .. } => out.push_str(&format!("  {}", lang.t(T::HandedOff))),
             SessionView::None => {}
         }
+        use vncue_core::view::ReconnectState as R;
+        let state = match d.reconnect {
+            R::Off => None,
+            R::Manual => Some(T::ExpiryManual),
+            R::Waiting => Some(T::ExpiryWaiting),
+            R::Armed => Some(T::ExpiryArmed),
+            R::Reconnecting => Some(T::RetryExpiry),
+            R::HandedOff => Some(T::ExpirySent),
+            R::Media => Some(T::ExpiryMedia),
+        };
+        if let Some(state) = state {
+            out.push_str(&format!("  {}", lang.t(state)))
+        }
         out.push('\n');
     }
     out
@@ -111,6 +124,7 @@ mod tests {
     #[test]
     fn columns_line_up_with_chinese_names() {
         let line = |name: &str, link, ms| StatusLine {
+            reconnect: Default::default(),
             session: Default::default(),
             name: name.into(),
             is_default: false,

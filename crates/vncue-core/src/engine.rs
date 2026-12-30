@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 
+#[path = "engine_expiry.rs"]
+mod expiry;
+use crate::tunnel_wire::ScreenFlow;
+pub use expiry::Inbound;
 #[path = "engine_live.rs"]
 mod live;
 #[path = "engine_tunnel.rs"]
@@ -87,6 +91,9 @@ pub enum Event {
     Opened { request: u64, ok: bool },
     ObservationFailed,
     Media { device: DeviceId, spot: Spot, activity: Option<MediaActivity> },
+    ScreenSample { seen: Vec<Seen>, app_running: bool, owner: Option<i32>, foreground: Option<i32>, flow: Option<ScreenFlow> },
+    Inbound { flows: Option<Vec<Inbound>> },
+    ExpiryRead { ticket: u64, confirmed: bool },
     Sessions { seen: Vec<Seen>, app_running: bool },
     Live { viewers: Option<Vec<Viewer>>, echoes: Vec<Echo> },
     Woke,
@@ -129,7 +136,12 @@ pub enum Effect {
         generation: u64,
         verify: bool,
     },
+    ReadExpiry {
+        ticket: u64,
+        daemon: u32,
+    },
     Open {
+        expired: Option<(i32, Millis)>,
         request: u64,
         path: Path,
         url: String,
@@ -359,6 +371,7 @@ pub struct Engine {
     /// 通知中心里还有效的通知。
     posted: BTreeMap<String, (Cause, Command)>,
     woke_at: Option<Millis>,
+    expiry: expiry::Recovery,
     locked: bool,
     /// 上次看到的屏幕共享应用是否在运行，以及上次交给它的时间。
     app_running: bool,
@@ -433,6 +446,7 @@ impl Engine {
             ready: vec![],
             posted: BTreeMap::new(),
             woke_at: None,
+            expiry: expiry::Recovery::default(),
             locked: false,
             app_running: false,
             seen: vec![],
@@ -553,10 +567,12 @@ impl Engine {
             Event::Opened { request, ok } => self.on_opened(request, ok, now),
             Event::Media { device, spot, activity } => {
                 if self.media_target() == Some((device.clone(), spot.clone())) {
+                    self.check_media(&device, activity.as_ref(), now);
                     self.media = activity.map(|a| (device, spot, a, now));
                 }
             }
             Event::ObservationFailed => {
+                self.stop_expiry();
                 self.media = None;
                 let failed: Vec<_> = self
                     .sessions
@@ -571,9 +587,16 @@ impl Engine {
                     self.finish(request.id, Err(FailReason::CheckWindow));
                 }
             }
+            Event::ScreenSample { seen, app_running, owner, foreground, flow } => {
+                self.on_sessions(&seen, app_running, now);
+                self.screen_sample(flow, owner, foreground, now);
+            }
+            Event::Inbound { flows } => self.inbound_sample(flows, now),
+            Event::ExpiryRead { ticket, confirmed } => self.expiry_read(ticket, confirmed, now),
             Event::Sessions { seen, app_running } => self.on_sessions(&seen, app_running, now),
             Event::Live { viewers, echoes } => self.on_live(viewers, echoes, now),
             Event::Woke => {
+                self.reset_expiry();
                 self.woke_at = Some(now);
                 self.plugs.clear();
                 self.health.clear();
@@ -650,6 +673,9 @@ impl Engine {
                 }
             }
             Command::Cancel { device, service } => {
+                if service == Service::Screen && self.is_reconnecting(&device) {
+                    self.stop_expiry();
+                }
                 let key = (device, service);
                 if let Some(Session::Recovering { request, .. }) = self.sessions.get_mut(&key) {
                     if let Some(r) = request.take() {
@@ -1265,6 +1291,9 @@ impl Engine {
     fn connect(&mut self, source: Source, id: &str, service: Service, via: Via, now: Millis) -> Result<Ack, CommandError> {
         let device = self.device(id)?.clone();
         let key = (device.id.clone(), service);
+        if service == Service::Screen {
+            self.screen_intent(id, now);
+        }
         let policy = self.via_policy(&device, via);
         if service == Service::Screen
             && matches!(via, Via::Wired | Via::WhenWired)
@@ -1484,6 +1513,10 @@ impl Engine {
             return;
         };
         let Some(device) = self.prefs.device(&key.0).cloned() else { return };
+        if request.source == Source::Expiry && !self.can_reopen(&device, request.id, path, now) {
+            self.stop_expiry();
+            return;
+        }
         if request.by.is_some_and(|by| now >= by) {
             self.fail(&key, request, FailReason::Silent, Some(path.clone()), now);
             return;
@@ -1522,7 +1555,8 @@ impl Engine {
             tried.push(path.clone());
             // 指定线路失败时说明原因，不暗中换线；自动打开只认核对过指纹的那一条。
             // 其余情况改用下一条，最多三次。
-            let fixed = request.source == Source::Plug || matches!(self.via_policy(&device, request.via), RoutePolicy::Only(_));
+            let fixed = matches!(request.source, Source::Plug | Source::Expiry)
+                || matches!(self.via_policy(&device, request.via), RoutePolicy::Only(_));
             if fixed || tried.len() >= 3 {
                 let reason = self.explain(&device, key.1, Reason::ServiceSilent, &tried);
                 self.fail(&key, request, reason, Some(path.clone()), now);
@@ -1543,13 +1577,27 @@ impl Engine {
             self.fail(&key, request, FailReason::ManualOnly, Some(path.clone()), now);
             return;
         };
-        if key.1 == Service::Screen && !request.confirmed_closed && self.app_running && self.seen.is_empty() {
+        if key.1 == Service::Screen
+            && request.source != Source::Expiry
+            && !request.confirmed_closed
+            && self.app_running
+            && self.seen.is_empty()
+        {
             self.suppress_plugs(&key);
             self.sessions.insert(key, Session::Recovering { path: path.clone(), request: None });
             self.finish(request.id, Err(FailReason::CheckWindow));
             return;
         }
-        self.effects.push(Effect::Open { request: request.id, path: path.clone(), url, terminal: self.prefs.settings.terminal });
+        let expired = if request.source == Source::Expiry {
+            let Some(pid) = self.consume_expiry() else {
+                self.end(&key);
+                return;
+            };
+            Some((pid, request.by.unwrap_or(now)))
+        } else {
+            None
+        };
+        self.effects.push(Effect::Open { expired, request: request.id, path: path.clone(), url, terminal: self.prefs.settings.terminal });
         self.sessions.insert(key, Session::Launching { request, path: path.clone(), since: now });
     }
 
@@ -1563,6 +1611,9 @@ impl Engine {
             self.finish(request.id, Ok(path.link));
             self.remember(&key.0, &path, now);
             if key.1 == Service::Screen {
+                if request.source != Source::Plug {
+                    self.adopt_screen(&key.0, true, now);
+                }
                 self.handed_at = Some(now);
                 self.sessions.insert(key, Session::Live { path, observed: false, since: now, lost_at: None, noted: false, failure: None });
             } else {
@@ -1687,6 +1738,11 @@ impl Engine {
                     | Session::Recovering { request: Some(request), .. },
                 ) = previous
                 {
+                    if request.source != Source::Plug
+                        && (request.source != Source::Expiry || matches!(self.sessions.get(&key), Some(Session::Launching { .. })))
+                    {
+                        self.adopt_screen(&key.0, true, now);
+                    }
                     if request.source == Source::Window && self.viewing.as_ref() == Some(&key.0) {
                         self.effects.push(Effect::ActivateIfFrontmost);
                     }
@@ -1854,6 +1910,7 @@ impl Engine {
         self.settle_tailnet(now);
         self.settle_hosts(now);
         self.sync_hosts();
+        self.settle_expiry(now);
         self.settle_verifying(now);
         self.settle_waiting(now);
         self.settle_launching(now);
@@ -2629,6 +2686,7 @@ impl Engine {
         let (primary, secondary, glyph) = match &session {
             _ if !identity.is_empty() => (Primary::PickIdentity, None, Glyph::Attention),
             _ if changed.is_some() => (Primary::VerifyIdentity, None, Glyph::Attention),
+            _ if self.is_reconnecting(&device.id) => (Primary::OpenWhenReady { armed: true }, None, Glyph::Identifying),
             Session::Verifying { path, .. } | Session::Launching { path, .. } => {
                 link = Some(path.link);
                 latency = self.latency(path);
@@ -2760,6 +2818,9 @@ impl Engine {
     }
 
     pub fn media_target(&self) -> Option<(DeviceId, Spot)> {
+        if let Some(target) = self.expiry_media_target() {
+            return Some(target);
+        }
         let (id, service) = self.watch.as_ref()?;
         if *service != Service::Screen {
             return None;
