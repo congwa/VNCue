@@ -64,10 +64,11 @@ function Window() {
   // 只在看得见、而且需要的页面采样。最小化或切走即停。
   const sampled = visible && id && (page === "diagnose" || (page === "device" && sub === "more" && routesOpen)) ? id : null;
   const service = page === "diagnose" ? ui.service : "screen";
+  const viewing = visible && page === "device" ? id : null;
   const nearby = visible && page === "find";
   useEffect(() => {
-    void run({ type: "watch", device: sampled, service, nearby });
-  }, [sampled, service, nearby]);
+    void run({ type: "watch", device: sampled, viewing, service, nearby });
+  }, [sampled, viewing, service, nearby]);
 
   useEffect(() => {
     void bridge().remember(page, id).catch(() => {});

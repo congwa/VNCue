@@ -112,7 +112,17 @@ impl Windows {
 
     /// 合并重复请求，以最后一次明确选择的页面和设备为准。
     pub fn show(&self, page: Page, device: Option<DeviceId>) {
+        // close() 先向 Tauri 事件队列投递关闭请求。打开也经过同一队列，
+        // 避免在 CloseRequested 到达前把最新导航发给即将销毁的窗口。
+        let this = self.clone();
+        let _ = self.app.run_on_main_thread(move || this.show_on_main(page, device));
+    }
+
+    fn show_on_main(&self, page: Page, device: Option<DeviceId>) {
         let mut s = self.lock();
+        if s.leaving {
+            return;
+        }
         s.target = (page, device.clone());
         match s.phase {
             Phase::Open => {
@@ -225,7 +235,11 @@ impl Windows {
         if reopen {
             let this = self.clone();
             // 等旧窗口完全移除后再创建。
-            on_main(move || this.show(target.0, target.1));
+            on_main(move || {
+                if this.lock().idle(instance) {
+                    this.show_on_main(target.0, target.1);
+                }
+            });
         } else {
             let this = self.clone();
             // 等窗口完全移除后再看还有没有别的窗口。

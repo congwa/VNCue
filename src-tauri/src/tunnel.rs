@@ -22,7 +22,7 @@ use vncue_core::engine::{TunnelEffect, TunnelEvent, compatible};
 use vncue_core::model::Path;
 use vncue_core::prefs::Tunnel;
 use vncue_core::tunnel::{ConnId, DownReason};
-use vncue_core::tunnel_wire::{CONTROL, Control, DROP, MAX_LINE, Open, Served, TUNNEL_PROTOCOL};
+use vncue_core::tunnel_wire::{CONTROL, Control, DROP, MAX_LINE, Open, Served, TUNNEL_PROTOCOL, entry_id, forward_port};
 use vncue_keys::authorized_keys::AuthorizedKeys;
 use vncue_keys::tunnel_keys::TunnelKeys;
 use vncue_macos::power::Awake;
@@ -493,11 +493,13 @@ impl Tunnels {
 
     // ---- 入口 ----
 
-    fn listen(&self, pair: String, ports: Vec<(String, Option<u16>)>) {
+    fn listen(&self, pair: String, mut ports: Vec<(String, Option<u16>)>) {
+        ports.retain(|(id, _)| entry_id(id));
         let mut state = self.lock();
         let entries = &mut state.pairs.entry(pair.clone()).or_default().entries;
         entries.retain(|id, _| ports.iter().any(|(p, _)| p == id));
         for (id, last) in ports {
+            let last = last.filter(|p| forward_port(*p));
             if entries.contains_key(&id) {
                 continue;
             }
@@ -678,6 +680,9 @@ async fn serve(inner: Weak<Inner>, pair: &str, mut stream: Stream) {
     };
     let find = |all: &Option<Vec<Served>>| all.iter().flatten().find(|s| s.offer.id == id).map(|s| s.port);
     let Some(port) = find(&served.borrow_and_update()) else { return };
+    if id != DROP && (!entry_id(&id) || !forward_port(port)) {
+        return;
+    }
     // 断线时，文件由那条流自己结束，收到一半的留着接着传。
     let stays = |all: &Option<Vec<Served>>| find(all) == Some(port) || id == DROP && all.is_none();
     let withdrawn = async { while served.changed().await.is_ok() && stays(&served.borrow_and_update()) {} };

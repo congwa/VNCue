@@ -16,7 +16,7 @@ After that, connect from the menu bar icon. Once you add your first Mac, VNCue o
 
 ## Menu bar
 
-With one saved Mac, the first menu item is the most useful thing to do now, such as opening Screen Sharing, switching to the cable or searching again. Search Again looks through the network once more and takes about 3 seconds. With two or more, the menu lists your Macs. Click one to open it.
+With one saved Mac, the menu offers Open, View or Restore Screen Sharing according to its connection state. With several Macs, click the one you want.
 
 Once paired, the other Mac's running dev servers are in the menu too. Click one to open it in your browser, or hold <kbd>⌥</kbd> and click to copy its address.
 
@@ -34,13 +34,15 @@ The icon is always moving. It stays still when Reduce Motion is on in macOS. You
 
 ## Routes
 
-VNCue picks a route for you: direct cable first, then other wired networks, Wi-Fi and Tailscale.
+Screen Sharing only connects to the other Mac directly, preferring a data cable, then Ethernet and local Wi-Fi. It never uses an SSH tunnel or Tailscale.
 
 - **Cable only**: choose Wired Only under More › Route on the Mac's page. VNCue then never falls back to Wi-Fi by itself. Use Wi-Fi This Time in the menu allows it once.
-- **Just plugged in**: choose Open When Connected. It applies once.
+- **Just plugged in**. Choose Open When Connected. In automatic mode the wired preference interval runs first, then direct Wi-Fi is eligible. An ordinary request waits up to 30 seconds for a usable address. Stop Waiting leaves file transfers alone. Open When Plugged In waits until a cable is ready or you cancel.
 - **Open on every plug-in**: turn on Open when plugged in on the Mac's page. The switch appears once you pair and is already on. Turn it off if you don't want it. VNCue first checks that it's the same Mac. If it can't, it tries a few more times and then only notifies you. Your screen must be unlocked.
 
-An open Screen Sharing session does not change route by itself. Choose Switch to Wired, and VNCue closes the current window and opens it again over the cable. If Screen Sharing is also connected to another Mac, nothing is closed and another window opens.
+Network Connected means VNCue saw a TCP connection to the peer. Check login, unlock and control in Screen Sharing. Plugging in a cable leaves an existing Wi-Fi session in place.
+
+After an interruption, choose Restore Screen Sharing once. VNCue waits for the original connection. If prompted, choose View Screen Sharing and check that Mac’s window. Only choose I Closed the Window, Reconnect after closing it yourself. VNCue checks again and leaves other windows alone.
 
 ## Settings for a Mac
 
@@ -61,7 +63,7 @@ If that Mac was not replaced or reinstalled, don't confirm it yet. If the route 
 
 ## Tailscale
 
-Install Tailscale on both Macs and sign in to the same account. VNCue finds the matching Mac by name, so there's nothing to set up. It is used only when no local route works.
+For Terminal and shared folders you can sign in to Tailscale on both Macs using the same account. VNCue matches the name and uses this route when local routes are unavailable.
 
 VNCue won't guess when names are duplicated, don't match, or belong to another account. In that case, choose a Mac or enter an address under More › Connection › Tailscale. You can also choose Don't Use.
 
@@ -88,7 +90,7 @@ Apart from Remote Login, you don't need to touch the other Mac. No Apple Account
 
 Every user on the other Mac can reach what you share. Keep this in mind for development services without a password.
 
-Screen Sharing, Terminal and shared folders still connect directly when they can. The tunnel is used only when they can't.
+Drag-and-drop transfers use the paired SSH tunnel independently of Screen Sharing and SMB. Terminal and shared folders can use authorized tunnel entries if direct access fails. Screen Sharing has no tunnel entry.
 
 ### Drag files to the other Mac
 
@@ -120,7 +122,7 @@ Click Unpair… under More. The keys made for the pairing are deleted on both Ma
 
 ## Diagnostics
 
-The diagram shows the wired, Wi-Fi and Tailscale routes. The chart shows latency over the last minute. Interfaces, addresses and ports are under Details. Latency is the time to open a TCP connection, not the delay of the picture.
+The diagram shows routes for the selected service. The graph measures TCP connection time over the last minute. Details lists the interface, addresses and ports. With an observed TCP connection, VNCue also checks for changes in both directions on UDP 5900–5902 for the same peer and interface. Byte counts reflect the sample interval. Missing evidence leaves media unconfirmed and does not trigger reconnection.
 
 Exporting shows you the content first. Full addresses and device names are hidden by default.
 
@@ -136,7 +138,8 @@ With the npm version, `vncue` is ready to use. Otherwise, install it in Settings
 | `vncue files` | Open shared folders in Finder |
 | `vncue diagnose` | Check each service |
 | `vncue tunnel` | List tunnels, shared services and their addresses |
-| `vncue tunnel --json` | The same, for scripts |
+| `vncue tunnel --json` | List entries and whether the peer accepts files |
+| `vncue status --json`, `vncue diagnose --json` | Read session state and diagnostic results including UDP activity |
 | `vncue screen --wired` | Use wired connections only |
 | `vncue ssh --address` | Print the address without connecting |
 

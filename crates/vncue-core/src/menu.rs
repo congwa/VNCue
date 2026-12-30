@@ -91,8 +91,7 @@ fn primary_item(s: &Snapshot, d: &DeviceView) -> Item {
         Primary::OpenWhenWired { armed: false } => (lang.t(T::OpenWhenWired).into(), "cable.connector"),
         Primary::OpenWhenReady { armed: true } | Primary::OpenWhenWired { armed: true } => (lang.t(T::Waiting).into(), "clock"),
         Primary::Return => (lang.t(T::ReturnToScreen).into(), "display"),
-        Primary::SwitchToWired { .. } => (lang.t(T::SwitchToWired).into(), "cable.connector"),
-        Primary::ContinueOn { link } => (lang.continue_on(link), link_symbol(link)),
+        Primary::Recover => (lang.t(T::Recover).into(), "display"),
         Primary::Search => (lang.t(T::SearchAgain).into(), "arrow.clockwise"),
         Primary::Retry => (lang.t(T::TryAgain).into(), "arrow.clockwise"),
         Primary::PickIdentity => (lang.t(T::WhichOne).into(), icon_symbol(d.config.icon)),
@@ -103,11 +102,6 @@ fn primary_item(s: &Snapshot, d: &DeviceView) -> Item {
         item.shortcut = s.settings.shortcut.clone();
     }
     item.command = d.action.clone();
-    let route_ms = |link: Link| d.routes.iter().find(|r| r.link == link).and_then(|r| r.latency_ms).map(format_ms);
-    item.badge = match d.primary {
-        Primary::SwitchToWired { link } | Primary::ContinueOn { link } => route_ms(link),
-        _ => None,
-    };
     item
 }
 
@@ -117,7 +111,7 @@ fn secondary_item(s: &Snapshot, d: &DeviceView) -> Option<Item> {
         Secondary::UseNow { link } => Item::new(lang.use_now(link), link_symbol(link)),
         Secondary::UseOnce { link } => Item::new(lang.use_once(link), link_symbol(link)),
         Secondary::ShowReason => Item::new(lang.t(T::ShowReason), "info.circle"),
-        Secondary::CopyAddress => Item::new(lang.t(T::CopyAddress), "doc.on.doc"),
+        Secondary::ConfirmClosed => Item::new(lang.t(T::ConfirmClosed), "display"),
     };
     Some(item.run(d.alternative.clone()?))
 }
@@ -173,7 +167,7 @@ fn routes_menu(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {
     }
     out.push(Entry::Separator);
     let mut copy = Item::new(lang.t(T::CopyAddress), "doc.on.doc");
-    if d.routes.iter().any(|r| r.address.is_some()) {
+    if d.changed_fingerprint.is_none() && d.identity.is_empty() && d.routes.iter().any(|r| r.chosen && r.state == RouteState::Up) {
         copy = copy.run(Command::CopyAddress { device: id.clone(), service: Service::Screen });
     }
     out.push(Entry::Item(copy));
@@ -278,12 +272,18 @@ fn sending_item(s: &Snapshot) -> Option<Item> {
     let (lang, sending) = (s.facts.lang, s.sending.as_ref()?);
     let row = |label, symbol, action| Entry::Item(Item::new(lang.t(label), symbol).run(Command::Tunnel { action }));
     let mut rows = vec![row(T::ShowProgress, "rectangle.on.rectangle", TunnelCommand::ShowSend)];
-    if sending.failed {
+    let failed = sending.state == crate::view::SendState::Failed;
+    if failed {
         rows.push(row(T::TryAgain, "arrow.clockwise", TunnelCommand::RetrySend));
     }
     rows.push(row(T::CancelSending, "xmark", TunnelCommand::CancelSend));
     let badge = Some(lang.progress(sending.percent, sending.queued));
-    Some(Item::new(lang.sending_to(&sending.name, sending.failed), "arrow.up.circle").badge(badge).open(rows))
+    let title = if sending.state == crate::view::SendState::Paused {
+        lang.t(T::WaitingTunnel).to_string()
+    } else {
+        lang.sending_to(&sending.name, failed)
+    };
+    Some(Item::new(title, "arrow.up.circle").badge(badge).open(rows))
 }
 
 fn single(s: &Snapshot, d: &DeviceView) -> Vec<Entry> {

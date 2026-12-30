@@ -76,6 +76,14 @@ pub fn build(s: &Snapshot, system: &str, full: bool) -> String {
         }
     }
     if let Some(d) = &s.diagnosis {
+        if d.service == Service::Screen {
+            if let Some(m) = &d.media {
+                let ends = if full { format!("{} ↔ {}", m.local, m.remote) } else { String::new() };
+                let _ = writeln!(out, "  UDP {:?} {} {} rx +{} B tx +{} B", m.ports, m.iface, ends, m.received, m.sent);
+            } else {
+                let _ = writeln!(out, "  {}", lang.t(crate::text::T::MediaUnknown));
+            }
+        }
         let _ = writeln!(out, "\nchecks ({})", lang.service(d.service));
         for c in &d.checks {
             let result = match c.ok {

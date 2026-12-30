@@ -4,7 +4,7 @@ use super::*;
 use crate::parcel::{Target, targets};
 use crate::prefs::{AllowedPort, Tunnel};
 use crate::tunnel::{Act, ConnId, DownReason, Machine, Now, TunnelProblem, TunnelState};
-use crate::tunnel_wire::{Card, DROP, Offer, Served, TUNNEL_PROTOCOL, check_offers, port_id, system_id};
+use crate::tunnel_wire::{Card, DROP, FORWARDED, Offer, Served, TUNNEL_PROTOCOL, check_offers, entry_id, forward_port, port_id, system_id};
 
 /// 交换信息后，隧道专用密钥要在这段时间内连通，否则撤销。
 const TRIAL_LIMIT: Millis = 120_000;
@@ -42,8 +42,7 @@ struct Attempt {
 pub struct Sending {
     pub pair: String,
     pub percent: u8,
-    /// 停下来了，等用户处理。
-    pub failed: bool,
+    pub state: SendState,
     /// 后面还排着几批。
     pub queued: usize,
 }
@@ -184,7 +183,8 @@ impl Engine {
             TunnelEvent::Checked { device, host, spot, same, fingerprint } => {
                 self.on_checked(&device, &host, &spot, same, fingerprint, now)
             }
-            TunnelEvent::Entries { pair, ports } => {
+            TunnelEvent::Entries { pair, mut ports } => {
+                ports.retain(|id, p| entry_id(id) && forward_port(*p));
                 let keep = ports.clone();
                 self.edit_tunnel(&pair, |t| t.entries.extend(keep));
                 if self.device_of(&pair).is_some() {
@@ -618,6 +618,9 @@ impl Engine {
                 }
             }
             TunnelCommand::Share { device, service, on } => {
+                if !FORWARDED.contains(&service) {
+                    return Err(CommandError::NoAddress);
+                }
                 self.change_tunnel(&device, |t| {
                     t.hidden.retain(|s| *s != service);
                     if !on {
@@ -628,7 +631,7 @@ impl Engine {
             TunnelCommand::Web { device, on } => drop(self.change_tunnel(&device, |t| t.web = on)?),
             TunnelCommand::Allow { device, port, program, on } => {
                 let program = handoff::check_name(&program)?;
-                if port == 0 {
+                if on && !self.forwardable(port) {
                     return Err(handoff::InvalidInput::Port.into());
                 }
                 self.change_tunnel(&device, |t| {
@@ -767,15 +770,39 @@ impl Engine {
         let _ = self.run_tunnel(TunnelCommand::CancelPair { device: id.to_owned() }, 0);
     }
 
+    fn forwardable(&self, port: u16) -> bool {
+        forward_port(port)
+            && !self.records.values().any(|r| r.key.service == Service::Screen && r.port == port && self.is_self(&r.host, &r.addrs))
+            && !self.tunnels.local.ports.iter().any(|p| {
+                p.port == port && matches!(p.program.to_ascii_lowercase().as_str(), "screensharingd" | "applevncserver" | "ardagent")
+            })
+    }
+
+    // 旧端可能把非标准 RFB 端口当作普通服务。对端稍后才发出 Bonjour
+    // 记录时也要重算，撤掉已建立的入口，保留同一条隧道上的其他流。
+    fn peer_offer(&self, device: &Device, offer: &Offer) -> bool {
+        let Some(port) = offer.id.strip_prefix("port-").and_then(|s| s.parse::<u16>().ok()) else {
+            return true;
+        };
+        !self.records.values().any(|r| r.key.service == Service::Screen && r.port == port && device.knows_host(&r.host))
+    }
+
     fn entry(&self, id: &str, offer: &str) -> Result<(Offer, u16), CommandError> {
-        let pair = &self.device(id)?.tunnel.as_ref().ok_or(CommandError::NotAllowed)?.pair;
+        let device = self.device(id)?;
+        let pair = &device.tunnel.as_ref().ok_or(CommandError::NotAllowed)?.pair;
         let port = self.tunnels.entries.get(pair).and_then(|e| e.get(offer)).copied();
         let offer = self.tunnels.offers.get(pair).and_then(|o| o.iter().find(|o| o.id == offer)).cloned();
-        offer.zip(port).ok_or(CommandError::NoAddress)
+        offer
+            .filter(|o| entry_id(&o.id) && self.peer_offer(device, o))
+            .zip(port.filter(|p| forward_port(*p)))
+            .ok_or(CommandError::NoAddress)
     }
 
     /// 用系统应用打开入口，与直连时用同样的用户名和共享文件夹。
     pub(super) fn open_entry(&mut self, id: &str, service: Option<Service>, port: u16) {
+        if service == Some(Service::Screen) || !forward_port(port) {
+            return;
+        }
         let device = self.prefs.device(id);
         let url = match service {
             Some(s) => {
@@ -791,6 +818,9 @@ impl Engine {
 
     /// 直连不可用时，经隧道打开这项服务所用的端口和线路。
     pub(super) fn through_tunnel(&self, device: &Device, service: Service) -> Option<(u16, Link)> {
+        if !FORWARDED.contains(&service) {
+            return None;
+        }
         let (_, port) = self.entry(&device.id, system_id(service)).ok()?;
         let machine = self.tunnels.machines.get(&device.tunnel.as_ref()?.pair)?;
         machine.used()?;
@@ -875,11 +905,11 @@ impl Engine {
             }
             return;
         }
-        self.sync_services(tunnel, used.is_some());
+        self.sync_services(device, tunnel, used.is_some());
     }
 
     /// 自己开放什么、为对方的服务监听哪些入口，变了才通知执行层。
-    fn sync_services(&mut self, tunnel: &Tunnel, up: bool) {
+    fn sync_services(&mut self, device: Option<&Device>, tunnel: &Tunnel, up: bool) {
         let pair = &tunnel.pair;
         if !up {
             self.tunnels.offers.remove(pair);
@@ -892,8 +922,15 @@ impl Engine {
             }
             self.effects.push(Effect::Tunnel(TunnelEffect::Serve { pair: pair.clone(), served }));
         }
-        let wanted: Vec<String> =
-            self.tunnels.offers.get(pair).into_iter().flatten().filter(|o| o.id != DROP).map(|o| o.id.clone()).collect();
+        let wanted: Vec<String> = self
+            .tunnels
+            .offers
+            .get(pair)
+            .into_iter()
+            .flatten()
+            .filter(|o| entry_id(&o.id) && device.is_none_or(|d| self.peer_offer(d, o)))
+            .map(|o| o.id.clone())
+            .collect();
         if self.tunnels.wanted.get(pair).map_or(!wanted.is_empty(), |w| *w != wanted) {
             let ports = wanted.iter().map(|id| (id.clone(), tunnel.entries.get(id).copied())).collect();
             self.tunnels.entries.entry(pair.clone()).or_default().retain(|id, _| wanted.contains(id));
@@ -905,14 +942,17 @@ impl Engine {
     fn serving(&self, tunnel: &Tunnel) -> Vec<Served> {
         let local = &self.tunnels.local;
         let files = tunnel.receive.then(|| Served { offer: Offer { id: DROP.into(), service: None, name: DROP.into() }, port: 0 });
-        let system = Service::ALL.into_iter().filter(|s| local.on(*s) && !tunnel.hidden.contains(s)).map(|s| Served {
-            offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
-            port: s.default_port(),
-        });
+        let system = FORWARDED
+            .into_iter()
+            .filter(|s| local.on(*s) && self.forwardable(s.default_port()) && !tunnel.hidden.contains(s))
+            .map(|s| Served {
+                offer: Offer { id: system_id(s).into(), service: Some(s), name: self.facts.lang.service(s).into() },
+                port: s.default_port(),
+            });
         let mut seen = HashSet::new();
         let open = |p: &&LocalPort| {
             let allowed = tunnel.allowed.iter().any(|a| a.port == p.port && a.program == p.program);
-            allowed || tunnel.web && p.web.is_some()
+            self.forwardable(p.port) && (allowed || tunnel.web && p.web.is_some())
         };
         let ports = local.ports.iter().filter(open).filter(move |p| seen.insert(p.port));
         let ports = ports.map(|p| Served { offer: Offer { id: port_id(p.port), service: None, name: p.label() }, port: p.port });
@@ -956,7 +996,7 @@ impl Engine {
         }
         let entries = self.tunnels.entries.get(&tunnel.pair);
         let offered = || self.tunnels.offers.get(&tunnel.pair).into_iter().flatten();
-        let offers = offered().filter(|o| o.id != DROP).map(|o| OfferView {
+        let offers = offered().filter(|o| entry_id(&o.id) && self.peer_offer(device, o)).map(|o| OfferView {
             id: o.id.clone(),
             service: o.service,
             name: o.service.map_or_else(|| o.name.clone(), |s| self.facts.lang.service(s).into()),
@@ -967,6 +1007,7 @@ impl Engine {
             .local
             .ports
             .iter()
+            .filter(|p| self.forwardable(p.port))
             .map(|p| PortView {
                 port: p.port,
                 program: p.program.clone(),
@@ -976,16 +1017,13 @@ impl Engine {
             })
             .collect();
         for a in &tunnel.allowed {
-            if !ports.iter().any(|p| p.port == a.port && p.program == a.program) {
+            if self.forwardable(a.port) && !ports.iter().any(|p| p.port == a.port && p.program == a.program) {
                 ports.push(PortView { port: a.port, program: a.program.clone(), allowed: true, running: false, web: false });
             }
         }
         ports.sort_by(|a, b| (a.port, &a.program).cmp(&(b.port, &b.program)));
-        let shared = Service::ALL.into_iter().map(|s| ShareView {
-            service: s,
-            on: !tunnel.hidden.contains(&s),
-            available: self.tunnels.local.on(s),
-        });
+        let shared =
+            FORWARDED.into_iter().map(|s| ShareView { service: s, on: !tunnel.hidden.contains(&s), available: self.tunnels.local.on(s) });
         Some(TunnelView {
             auto: tunnel.auto,
             state,
@@ -1006,9 +1044,9 @@ impl Engine {
     }
 
     pub(super) fn sending_view(&self) -> Option<SendingView> {
-        let Sending { pair, percent, failed, queued } = self.tunnels.sending.clone()?;
+        let Sending { pair, percent, state, queued } = self.tunnels.sending.clone()?;
         let id = self.device_of(&pair)?.id.clone();
-        Some(SendingView { name: self.name(&id), percent, failed, queued })
+        Some(SendingView { name: self.name(&id), percent, state, queued })
     }
 
     pub(super) fn pairing_view(&self, id: &str) -> Option<PairingView> {

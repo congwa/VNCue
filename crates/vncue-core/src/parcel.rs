@@ -226,8 +226,8 @@ impl Lang {
                 };
                 (title, note)
             }
-            Say::Paused { percent } if zh => ("断开了，连上后接着传".into(), format!("已传 {percent}%")),
-            Say::Paused { percent } => ("Disconnected, Will Resume".into(), format!("{percent}% sent")),
+            Say::Paused { percent } if zh => ("等待隧道恢复".into(), format!("已传 {percent}%")),
+            Say::Paused { percent } => ("Waiting for the tunnel".into(), format!("{percent}% sent")),
             Say::Done { to } if zh => (format!("已传到 {to}"), format!("{what}，在“下载”里")),
             Say::Done { to } => (format!("Sent to {to}"), format!("{what}, in Downloads")),
             Say::Canceled => (if zh { "已取消" } else { "Canceled" }.into(), what.into()),

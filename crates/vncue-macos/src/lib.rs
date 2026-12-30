@@ -7,6 +7,7 @@ pub mod dnssd;
 pub mod keyscan;
 pub mod listeners;
 pub mod login;
+pub mod media;
 pub mod net;
 pub mod notify;
 pub mod open;

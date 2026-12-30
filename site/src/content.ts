@@ -32,7 +32,7 @@ const zh = {
     },
     {
       title: ["没插线时，", "走 Wi‑Fi"],
-      body: "不在同一个网络时，可以走 Tailscale，两台登录同一个账户就行。也可以设成“仅限有线”，不插线就不连接。",
+      body: "屏幕共享只直连另一台 Mac。选择“仅限有线”后不会自动转到 Wi-Fi。拖文件则使用配对的 SSH 隧道。",
     },
     {
       title: ["可以收藏", "多台 Mac"],
@@ -98,7 +98,7 @@ const en: Content = {
     },
     {
       title: ["Uses Wi‑Fi", "without a cable"],
-      body: "On a different network, it can use Tailscale when both Macs are signed in to the same account. You can also limit a Mac to wired connections only.",
+      body: "Screen Sharing connects directly to the other Mac. Wired Only prevents Wi-Fi fallback. Dragged files travel through a paired SSH tunnel.",
     },
     {
       title: ["Save", "several Macs"],

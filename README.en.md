@@ -15,11 +15,11 @@
 ## Features
 
 - Connects by device name and updates the IP address when it changes.
-- Uses a direct cable first when one is plugged in, and Wi-Fi when it isn't. Tailscale is also supported.
+- Screen Sharing goes directly to the other Mac over a data cable, Ethernet or local Wi-Fi. Wired Only prevents automatic fallback to Wi-Fi.
 - Opens Screen Sharing, an SSH terminal and shared folders from one menu.
 - Saves several Macs.
 - With VNCue on both Macs, pairs them with a two-way tunnel so each can reach the other's SSH and development services. It reconnects by itself. Web dev servers on the other Mac show up automatically, one click away.
-- Once paired, drag files onto the menu bar icon to send them to the other Mac's Downloads. A broken transfer picks up where it stopped.
+- Once paired, drag files onto the menu bar icon to send them over SSH to the other Mac’s Downloads. Interrupted transfers resume. Terminal and shared folders also support Tailscale.
 - Shows the reason and what to do when a connection fails.
 
 Measured average network latency: 46 ms over Wi-Fi, 0.5 ms over a direct cable. Same two Macs, 8 pings per route. Results depend on your network.

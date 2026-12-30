@@ -23,11 +23,11 @@ describe("连接", () => {
   });
 
   it("失败时说明原因并给出备选", async () => {
-    const { user, fake } = await open("failed");
+    const { user } = await open("failed");
     expect(screen.getByText("对方没有打开屏幕共享")).toBeTruthy();
-    await user.click(button("复制地址"));
-    expect(fake.sent.at(-1)?.type).toBe("copyAddress");
-    expect(await screen.findByText("已复制")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "复制地址" })).toBeNull();
+    await user.click(button("查看原因"));
+    expect(await screen.findByText(/详细信息/)).toBeTruthy();
   });
 
   it("离线时不能打开终端，主按钮改为重新查找", async () => {
@@ -345,8 +345,8 @@ describe("多台设备", () => {
     const card = screen.getByRole("article", { name: "Mac Studio" });
     await user.click(within(card).getByRole("button", { name: "打开" }));
     expect(fake.sent[0]).toMatchObject({ type: "connect", device: "mac-studio" });
-    expect(screen.getAllByText("使用中")).toHaveLength(1);
-    expect(screen.getAllByText("已交给系统")).toHaveLength(1);
+    expect(screen.getAllByText("网络已连接")).toHaveLength(1);
+    expect(screen.getAllByText("已交给屏幕共享")).toHaveLength(1);
   });
 
   it("右键可以打开终端和诊断", async () => {
@@ -377,7 +377,7 @@ describe("多台设备", () => {
   it("移除到只剩一台时回到单台布局", async () => {
     const { fake } = await open("many");
     act(() => fake.update((s) => ({ ...s, devices: s.devices.slice(0, 1) })));
-    expect(button("回到屏幕共享")).toBeTruthy();
+    expect(button("查看屏幕共享")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "全部设备" })).toBeNull();
   });
 });
@@ -390,11 +390,13 @@ describe("诊断与导出", () => {
     expect(await screen.findByText("SSH 指纹变了")).toBeTruthy();
   });
 
-  it("说明问题并建议改用 SSH", async () => {
+  it("屏幕直连失败只重试屏幕，不建议改用 SSH", async () => {
     const { user, fake } = await open("failed");
     await user.click(button("诊断"));
-    await user.click(await screen.findByRole("button", { name: "改用 SSH" }));
-    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "ssh" });
+    const retry = await screen.findByRole("button", { name: "再试一次" });
+    expect(screen.queryByRole("button", { name: "改用 SSH" })).toBeNull();
+    await user.click(retry);
+    expect(fake.sent.at(-1)).toMatchObject({ type: "connect", service: "screen" });
   });
 
   it("导出前预览，默认不含地址和名称", async () => {

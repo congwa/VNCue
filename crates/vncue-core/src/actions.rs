@@ -16,8 +16,7 @@ pub fn primary(device: &str, primary: Primary) -> Option<Command> {
         Primary::OpenWhenReady { armed: true } | Primary::OpenWhenWired { armed: true } => {
             Command::Cancel { device: device.to_owned(), service: Service::Screen }
         }
-        Primary::SwitchToWired { .. } => connect(device, Via::Wired),
-        Primary::ContinueOn { link } => connect(device, Via::Once(link)),
+        Primary::Recover => connect(device, Via::Best),
         Primary::Search => Command::Refresh,
         Primary::PickIdentity | Primary::VerifyIdentity => Command::OpenWindow { page: Page::Device, device: Some(device.to_owned()) },
     })
@@ -27,6 +26,6 @@ pub fn secondary(device: &str, secondary: Secondary) -> Command {
     match secondary {
         Secondary::UseNow { link } | Secondary::UseOnce { link } => connect(device, Via::Once(link)),
         Secondary::ShowReason => Command::OpenWindow { page: Page::Diagnose, device: Some(device.to_owned()) },
-        Secondary::CopyAddress => Command::CopyAddress { device: device.to_owned(), service: Service::Screen },
+        Secondary::ConfirmClosed => Command::ConfirmClosed { device: device.to_owned() },
     }
 }

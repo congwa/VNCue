@@ -57,6 +57,8 @@ pub enum Reply {
     },
     /// 已交给系统应用。不代表登录成功。
     HandedOff {
+        #[serde(default)]
+        observed: bool,
         device: String,
         link: crate::model::Link,
         lang: crate::text::Lang,
@@ -65,6 +67,10 @@ pub enum Reply {
         address: String,
     },
     Diagnosis {
+        #[serde(default)]
+        session: crate::view::SessionView,
+        #[serde(default)]
+        media: Option<Box<crate::view::MediaActivity>>,
         device: String,
         checks: Vec<Check>,
         reason: String,
@@ -91,6 +97,8 @@ pub enum Reply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TunnelLine {
+    #[serde(default)]
+    pub accepts: bool,
     pub name: String,
     pub state: TunnelState,
     pub problem: Option<TunnelProblem>,
@@ -112,6 +120,8 @@ pub enum ErrorCode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusLine {
+    #[serde(default)]
+    pub session: crate::view::SessionView,
     pub name: String,
     pub is_default: bool,
     pub link: Option<crate::model::Link>,

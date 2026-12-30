@@ -27,31 +27,41 @@ mod layout {
 }
 
 /// 当前屏幕共享应用是否在运行，以及它正在连接的地址。
-pub fn observe() -> (Vec<Seen>, bool) {
+pub fn observe() -> Option<(Vec<Seen>, bool)> {
     let pids = open::running_pids(Service::Screen);
-    let seen = pids.iter().flat_map(|pid| connections(*pid)).collect();
-    (seen, !pids.is_empty())
+    let mut seen = vec![];
+    for pid in &pids {
+        seen.extend(try_sockets(*pid)?.iter().filter_map(endpoint));
+    }
+    Some((seen, !pids.is_empty()))
 }
 
-fn connections(pid: i32) -> Vec<Seen> {
-    sockets(pid).iter().filter_map(endpoint).collect()
-}
-
-/// 一个进程打开的全部 TCP 套接字。
 pub(crate) fn sockets(pid: i32) -> Vec<Raw> {
+    try_sockets(pid).unwrap_or_default()
+}
+
+/// 读取失败不能证明用户关闭了窗口。
+fn try_sockets(pid: i32) -> Option<Vec<Raw>> {
     let unit = size_of::<libc::proc_fdinfo>() as i32;
     let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if bytes <= 0 {
-        return vec![];
+        return None;
     }
     // 两次调用之间可能新增描述符，留些余量。
     let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity((bytes / unit) as usize + 32);
     let bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), fds.capacity() as i32 * unit) };
     if bytes <= 0 {
-        return vec![];
+        return None;
     }
     unsafe { fds.set_len((bytes / unit) as usize) };
-    fds.iter().filter(|fd| fd.proc_fdtype == PROX_FDTYPE_SOCKET).filter_map(|fd| read(pid, fd.proc_fd)).collect()
+    let mut sockets = vec![];
+    for fd in fds.iter().filter(|fd| fd.proc_fdtype == PROX_FDTYPE_SOCKET) {
+        let raw = read(pid, fd.proc_fd)?;
+        if raw.int(layout::KIND) == SOCKINFO_TCP {
+            sockets.push(raw);
+        }
+    }
+    Some(sockets)
 }
 
 pub(crate) struct Raw([u8; layout::SIZE]);
@@ -78,8 +88,7 @@ impl Raw {
 fn read(pid: i32, fd: i32) -> Option<Raw> {
     let mut raw = [0u8; layout::SIZE];
     let got = unsafe { libc::proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, raw.as_mut_ptr().cast(), raw.len() as i32) };
-    let raw = (got == raw.len() as i32).then_some(Raw(raw))?;
-    (raw.int(layout::KIND) == SOCKINFO_TCP).then_some(raw)
+    (got == raw.len() as i32).then_some(Raw(raw))
 }
 
 fn endpoint(raw: &Raw) -> Option<Seen> {
@@ -113,7 +122,7 @@ mod tests {
             let listener = TcpListener::bind(bind).unwrap();
             let server = listener.local_addr().unwrap();
             let _client = TcpStream::connect(server).unwrap();
-            let seen = connections(std::process::id() as i32);
+            let seen: Vec<_> = try_sockets(std::process::id() as i32).unwrap().iter().filter_map(endpoint).collect();
             assert!(seen.iter().any(|s| s.remote == server.ip() && s.port == server.port()), "{bind}: {seen:?}");
         }
     }

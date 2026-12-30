@@ -16,10 +16,10 @@ VNCue is not notarized by Apple. This normally doesn’t happen with the npm ver
 ## A cable is connected but Wi-Fi is used
 
 - A new link needs a moment to get an address. The dots in the icon light up while VNCue waits.
-- An open session does not change route by itself. Choose Switch to Wired to close the current window and open it again over the cable.
+- Choose View Screen Sharing to check the existing window. To change routes, close that Mac’s old window yourself. VNCue leaves other windows open.
 - If Diagnostics shows no cable, try one that carries data. Some cables only charge.
 - After sleep, a cable that stayed plugged in needs a few seconds to be recognized again. If Diagnostics still shows no cable after half a minute, search again. If that does not help, unplug the cable and plug it back in.
-- When the wait runs out, you can keep waiting or use Wi-Fi. Change the time in Settings › Advanced.
+- Automatic mode waits for wired first. If Wired Only times out after 30 seconds, check the cable and retry. Wait for a usable address if only fe80:: is available.
 
 ## Screen Sharing does not open
 
@@ -27,9 +27,9 @@ VNCue is not notarized by Apple. This normally doesn’t happen with the npm ver
 |---|---|
 | Screen Sharing is off on the other Mac | Turn it on in that Mac's Sharing settings and try again |
 | It connects but login fails | Check the account, and that it is listed under Allow access for |
-| High performance is unavailable | Use standard mode. High performance allows one session at a time and needs UDP 5900–5902 |
+| High performance is unavailable | Check for another active session and verify bidirectional UDP 5900–5902. VNCue never switches modes automatically |
 
-You can also copy the address, press <kbd>⌘K</kbd> in Finder and paste it there.
+An SSH tunnel can be up while Screen Sharing is unavailable. Check the direct address with `vncue screen -a` and TCP and UDP separately with `vncue diagnose`. A static screen, missing permission or uncertain endpoint can leave media unconfirmed. Waiting for the tunnel refers to the file transfer.
 
 ## SSH says the host identity changed
 

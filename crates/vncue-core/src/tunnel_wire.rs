@@ -44,6 +44,18 @@ pub fn system_id(service: Service) -> &'static str {
     }
 }
 
+/// 协议 1 仍可解码旧端的 screen，但不再为它分配入口。
+pub const FORWARDED: [Service; 2] = [Service::Ssh, Service::Files];
+
+pub fn forward_port(port: u16) -> bool {
+    !matches!(port, 0 | 5900..=5902)
+}
+
+pub fn entry_id(id: &str) -> bool {
+    FORWARDED.iter().any(|s| system_id(*s) == id)
+        || id.strip_prefix("port-").and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| forward_port(p) && port_id(p) == id)
+}
+
 pub fn port_id(port: u16) -> String {
     format!("port-{port}")
 }
@@ -87,9 +99,9 @@ pub fn check_offers(offers: Vec<Offer>) -> Vec<Offer> {
     offers
         .into_iter()
         .filter(|o| match o.service {
-            Some(s) => o.id == system_id(s),
+            Some(s) => FORWARDED.contains(&s) && o.id == system_id(s),
             None if o.id == DROP => true,
-            None => o.id.strip_prefix("port-").and_then(|p| p.parse::<u16>().ok()).is_some_and(|p| p != 0 && port_id(p) == o.id),
+            None => o.id.starts_with("port-") && entry_id(&o.id),
         })
         .filter_map(|o| Some(Offer { name: check_name(&o.name).ok()?, ..o }))
         .filter(|o| seen.insert(o.id.clone()))
@@ -208,6 +220,11 @@ mod tests {
             offer("ssh", Some(Service::Ssh), "SSH"),
             offer("ssh", Some(Service::Ssh), "again"),
             offer("ssh", Some(Service::Files), "wrong"),
+            offer("screen", Some(Service::Screen), "legacy"),
+            offer("screen", None, "legacy"),
+            offer("port-5900", None, "vnc"),
+            offer("port-5901", None, "web"),
+            offer("port-5902", None, "dev"),
             offer("port-3000", None, "node"),
             offer(DROP, None, "drop"),
             offer("port-03000", None, "odd"),

@@ -2,24 +2,18 @@
 
 export const shared = {
   "en": {
-    "continueOn": {
-      "ethernet": "Continue on Ethernet",
-      "other": "Continue on Other Network",
-      "tailscale": "Continue on Tailscale",
-      "thunderbolt": "Continue on Thunderbolt Bridge",
-      "usb": "Continue on USB Direct",
-      "wifi": "Continue on Wi‑Fi"
-    },
     "failures": {
       "files": {
         "appFailed": "Shared Folders didn’t open",
         "canceled": "Canceled",
+        "checkWindow": "Check the original window first",
         "chosenDown": "The selected route is unavailable",
         "identityChanged": "The SSH fingerprint doesn’t match the saved one",
         "identityUnknown": "Several Macs share this name. Choose yours first",
         "manualOnly": "Only a link-local IPv6 address is available. Copy it and connect manually",
         "needsWire": "No cable connected",
         "noRoute": "No route available",
+        "routeMismatch": "The active route differs from the selected route",
         "serviceOff": "Shared Folders is off on the other Mac",
         "silent": "The other Mac didn’t respond",
         "wireTimeout": "Wired connection not ready"
@@ -27,25 +21,29 @@ export const shared = {
       "screen": {
         "appFailed": "Screen Sharing didn’t open",
         "canceled": "Canceled",
+        "checkWindow": "Check the original window first",
         "chosenDown": "The selected route is unavailable",
         "identityChanged": "The SSH fingerprint doesn’t match the saved one",
         "identityUnknown": "Several Macs share this name. Choose yours first",
         "manualOnly": "Only a link-local IPv6 address is available. Copy it and connect manually",
         "needsWire": "No cable connected",
-        "noRoute": "No route available",
+        "noRoute": "No direct connection available",
+        "routeMismatch": "The active route differs from the selected route",
         "serviceOff": "Screen Sharing is off on the other Mac",
         "silent": "The other Mac didn’t respond",
-        "wireTimeout": "Wired connection not ready"
+        "wireTimeout": "Check the cable and retry the direct connection"
       },
       "ssh": {
         "appFailed": "SSH didn’t open",
         "canceled": "Canceled",
+        "checkWindow": "Check the original window first",
         "chosenDown": "The selected route is unavailable",
         "identityChanged": "The SSH fingerprint doesn’t match the saved one",
         "identityUnknown": "Several Macs share this name. Choose yours first",
         "manualOnly": "Only a link-local IPv6 address is available. Copy it and connect manually",
         "needsWire": "No cable connected",
         "noRoute": "No route available",
+        "routeMismatch": "The active route differs from the selected route",
         "serviceOff": "SSH is off on the other Mac",
         "silent": "The other Mac didn’t respond",
         "wireTimeout": "Wired connection not ready"
@@ -111,11 +109,12 @@ export const shared = {
     },
     "words": {
       "automatic": "Automatic",
+      "confirmClosed": "I Closed the Window, Reconnect",
       "copyAddress": "Copy Address",
       "devServices": "Dev Servers",
-      "handedOff": "Handed Off",
+      "handedOff": "Sent to Screen Sharing",
       "identifying": "Identifying",
-      "inUse": "In Use",
+      "inUse": "Network Connected",
       "localNetwork": "Local Network",
       "needsAttention": "Needs Attention",
       "notConnected": "Not Connected",
@@ -126,38 +125,32 @@ export const shared = {
       "openWhenWired": "Open When Plugged In",
       "opening": "Opening…",
       "pair": "Pair",
-      "returnToScreen": "Return to Screen Sharing",
+      "recover": "Restore Screen Sharing",
+      "returnToScreen": "View Screen Sharing",
       "route": "Route",
       "searchAgain": "Search Again",
       "sharedFolders": "Shared Folders",
       "sshTerminal": "SSH Terminal",
-      "switchToWired": "Switch to Wired",
       "tryAgain": "Try Again",
       "verifyFingerprint": "Verify Fingerprint…",
-      "waiting": "Waiting, Click to Cancel",
+      "waiting": "Stop Waiting",
       "whichOne": "Choose Which Mac…",
       "wiredOnly": "Wired Only"
     }
   },
   "zh": {
-    "continueOn": {
-      "ethernet": "用 有线网 继续",
-      "other": "用 其他网络 继续",
-      "tailscale": "用 Tailscale 继续",
-      "thunderbolt": "用 雷雳网桥 继续",
-      "usb": "用 USB 直连 继续",
-      "wifi": "用 Wi‑Fi 继续"
-    },
     "failures": {
       "files": {
         "appFailed": "共享文件夹没有打开",
         "canceled": "已取消",
+        "checkWindow": "请先查看原窗口",
         "chosenDown": "指定的线路不可用",
         "identityChanged": "SSH 指纹和保存的不一样，请先核对",
         "identityUnknown": "有同名设备，请先选是哪一台",
         "manualOnly": "只有 IPv6 链路本地地址，请复制地址后手动连接",
         "needsWire": "没插线",
         "noRoute": "没有可用线路",
+        "routeMismatch": "实际线路与所选线路不同",
         "serviceOff": "对方没有打开共享文件夹",
         "silent": "对方没有回应",
         "wireTimeout": "有线还没准备好"
@@ -165,25 +158,29 @@ export const shared = {
       "screen": {
         "appFailed": "屏幕共享没有打开",
         "canceled": "已取消",
+        "checkWindow": "请先查看原窗口",
         "chosenDown": "指定的线路不可用",
         "identityChanged": "SSH 指纹和保存的不一样，请先核对",
         "identityUnknown": "有同名设备，请先选是哪一台",
         "manualOnly": "只有 IPv6 链路本地地址，请复制地址后手动连接",
         "needsWire": "没插线",
-        "noRoute": "没有可用线路",
+        "noRoute": "未找到可用的直连",
+        "routeMismatch": "实际线路与所选线路不同",
         "serviceOff": "对方没有打开屏幕共享",
         "silent": "对方没有回应",
-        "wireTimeout": "有线还没准备好"
+        "wireTimeout": "直连尚未恢复，请检查线缆后重试"
       },
       "ssh": {
         "appFailed": "SSH 没有打开",
         "canceled": "已取消",
+        "checkWindow": "请先查看原窗口",
         "chosenDown": "指定的线路不可用",
         "identityChanged": "SSH 指纹和保存的不一样，请先核对",
         "identityUnknown": "有同名设备，请先选是哪一台",
         "manualOnly": "只有 IPv6 链路本地地址，请复制地址后手动连接",
         "needsWire": "没插线",
         "noRoute": "没有可用线路",
+        "routeMismatch": "实际线路与所选线路不同",
         "serviceOff": "对方没有打开 SSH",
         "silent": "对方没有回应",
         "wireTimeout": "有线还没准备好"
@@ -249,11 +246,12 @@ export const shared = {
     },
     "words": {
       "automatic": "自动选择",
+      "confirmClosed": "已关闭原窗口，重新连接",
       "copyAddress": "复制地址",
       "devServices": "开发服务",
-      "handedOff": "已交给系统",
+      "handedOff": "已交给屏幕共享",
       "identifying": "识别中",
-      "inUse": "使用中",
+      "inUse": "网络已连接",
       "localNetwork": "本地网络",
       "needsAttention": "要处理",
       "notConnected": "未连接",
@@ -264,15 +262,15 @@ export const shared = {
       "openWhenWired": "插线后自动打开",
       "opening": "正在打开…",
       "pair": "配对",
-      "returnToScreen": "回到屏幕共享",
+      "recover": "恢复屏幕共享",
+      "returnToScreen": "查看屏幕共享",
       "route": "线路",
       "searchAgain": "重新查找",
       "sharedFolders": "共享文件夹",
       "sshTerminal": "SSH 终端",
-      "switchToWired": "改用有线",
       "tryAgain": "再试一次",
       "verifyFingerprint": "核对指纹…",
-      "waiting": "正在等待，点此取消",
+      "waiting": "停止等待",
       "whichOne": "选是哪一台…",
       "wiredOnly": "仅限有线"
     }

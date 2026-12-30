@@ -127,6 +127,9 @@ pub enum Command {
     },
     /// 打开默认设备的屏幕共享。
     ConnectDefault,
+    ConfirmClosed {
+        device: DeviceId,
+    },
     Cancel {
         device: DeviceId,
         service: Service,
@@ -198,6 +201,8 @@ pub enum Command {
     /// 窗口正在看哪台设备的哪项服务，决定是否短时采样。
     /// `nearby` 为真时，附近设备也测一次延迟，仅在查找和添加时使用。
     Watch {
+        #[serde(default)]
+        viewing: Option<DeviceId>,
         device: Option<DeviceId>,
         service: Service,
         nearby: bool,
@@ -228,7 +233,7 @@ pub enum Command {
 impl Command {
     /// 会打开屏幕共享。执行前要先看一眼现有的会话：定时查看有间隔，用户可能刚关掉窗口，也可能刚自己打开。
     pub fn opens_screen(&self) -> bool {
-        matches!(self, Command::ConnectDefault | Command::Connect { service: Service::Screen, .. })
+        matches!(self, Command::ConfirmClosed { .. } | Command::ConnectDefault | Command::Connect { service: Service::Screen, .. })
     }
 }
 

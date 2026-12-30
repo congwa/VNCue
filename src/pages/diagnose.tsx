@@ -89,7 +89,7 @@ export function DiagnosePage({ d }: { d: DeviceView }) {
           <Group>
             <TunnelStatus d={d} />
             <RowButton icon="info" onClick={() => go("diagnose", d.config.id, "details")}>
-              {t.details}
+              {t.details}{service === "screen" && ` · ${diagnosis.media ? "UDP ↓↑" : t.mediaUnknown}`}
             </RowButton>
           </Group>
         </>
@@ -120,6 +120,7 @@ function Problem({ diagnosis: { device, service, problem, checks } }: { diagnosi
     );
   if (problem === "identityUnknown") step(t.whichOne, () => go("device", device));
   else if (problem === "identityChanged") step(t.verifyFingerprint, () => go("device", device));
+  else if (problem === "checkWindow" || problem === "routeMismatch") step(t.returnToScreen, () => go("device", device));
   else if (problem === "manualOnly") step(t.copyAddress, () => void run({ type: "copyAddress", device, service }));
   else if (problem === "needsWire" || problem === "chosenDown") {
     step(t.route, () => go("device", device, "more"));
@@ -127,7 +128,7 @@ function Problem({ diagnosis: { device, service, problem, checks } }: { diagnosi
   } else if (problem === "noRoute") step(t.searchAgain, () => void run({ type: "refresh" }));
   else step(t.tryAgain, () => void run(again));
   const silent = problem === "serviceOff" || problem === "silent";
-  if (silent && service !== "ssh" && checks.some((c) => c.service === "ssh" && c.ok)) step(t.useSsh, () => void run({ type: "connect", device, service: "ssh", via: { kind: "best" } }));
+  if (silent && service === "files" && checks.some((c) => c.service === "ssh" && c.ok)) step(t.useSsh, () => void run({ type: "connect", device, service: "ssh", via: { kind: "best" } }));
   return (
     <section role="alert" className="flex items-center gap-6 py-1.5">
       <div className="flex-1">
@@ -158,8 +159,8 @@ export function DetailsPage({ d }: { d: DeviceView }) {
   ];
   return (
     <Screen id="details">
-      <Heading onBack={() => go("diagnose", d.config.id)} right={<IconButton icon="copy" label={t.copyAddress} onClick={() => void run({ type: "copyAddress", device: d.config.id, service })} />}>
-        {t.details}
+      <Heading onBack={() => go("diagnose", d.config.id)} right={<IconButton icon="copy" label={t.copyAddress} disabled={service === "screen" && !diagnosis?.routes.some((r) => r.chosen && r.state === "up")} onClick={() => void run({ type: "copyAddress", device: d.config.id, service })} />}>
+        {t.details}{service === "screen" && ` · ${diagnosis?.media ? `UDP ${diagnosis.media.ports.join("/")} ↓${diagnosis.media.received} B ↑${diagnosis.media.sent} B` : t.mediaUnknown}`}
       </Heading>
       <ul className="flex gap-2.5">
         {checks.map((c) => (
@@ -193,7 +194,7 @@ export function DetailsPage({ d }: { d: DeviceView }) {
                   </span>
                 </th>
                 <td className={cell}>{r.iface ?? "–"}</td>
-                <td className={cn(cell, "break-all")}>{r.address ?? "–"}</td>
+                <td className={cn(cell, "break-all")}>{r.inUse && diagnosis.media ? `${diagnosis.media.local} ↔ ${diagnosis.media.remote}` : r.address ?? "–"}</td>
                 <td className={cell}>{r.port ?? "–"}</td>
                 <td className={cell}>
                   <span className="flex items-center gap-2">

@@ -86,6 +86,14 @@ fn pair() -> u8 {
 
 pub fn json(action: &Action) -> u8 {
     match client::ask(action) {
+        Ok(Reply::Status { devices, .. }) => {
+            println!("{}", serde_json::to_string_pretty(&devices).unwrap_or_default());
+            0
+        }
+        Ok(result @ Reply::Diagnosis { .. }) => {
+            println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            0
+        }
         Ok(Reply::Tunnels { devices, .. }) => {
             println!("{}", serde_json::to_string_pretty(&devices).unwrap_or_default());
             0

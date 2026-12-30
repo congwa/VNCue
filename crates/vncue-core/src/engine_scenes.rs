@@ -108,7 +108,7 @@ fn tunneled() -> Sim {
 }
 
 fn settle(s: &mut Sim) {
-    s.cmd(Command::Watch { device: None, service: Service::Screen, nearby: true }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: None, service: Service::Screen, nearby: true }).unwrap();
     s.send(Event::MenuOpen { open: true });
     s.run(6_000);
 }
@@ -126,7 +126,7 @@ fn see(s: &mut Sim, list: &[(&str, u32)]) {
 fn search() -> Sim {
     let mut s = home(&[]);
     s.cmd(Command::StartSearch).unwrap();
-    s.cmd(Command::Watch { device: None, service: Service::Screen, nearby: true }).unwrap();
+    s.cmd(Command::Watch { viewing: None, device: None, service: Service::Screen, nearby: true }).unwrap();
     s.ifaces(vec![wifi_iface(), usb_iface()]);
     s
 }

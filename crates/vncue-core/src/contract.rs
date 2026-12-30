@@ -59,6 +59,8 @@ fn generated() -> String {
         PairError,
         PairingView,
         AutoConnection,
+        MediaActivity,
+        SendState,
         DeviceView,
         NearbyView,
         Point,
@@ -77,7 +79,7 @@ fn generated() -> String {
     let mut out = String::from("// 由 crates/vncue-core/src/contract.rs 生成，请勿手动修改。\n");
     for d in decls {
         out.push_str("\nexport ");
-        out.push_str(&d);
+        out.push_str(&d.replace(" \n", "\n"));
         out.push('\n');
     }
     out
@@ -116,10 +118,12 @@ fn shared(lang: Lang) -> Value {
         Reason::ServiceSilent,
         Reason::NoPath,
     ];
-    const FAILURES: [FailReason; 11] = [
+    const FAILURES: [FailReason; 13] = [
         FailReason::AppFailed,
         FailReason::ServiceOff,
         FailReason::Silent,
+        FailReason::CheckWindow,
+        FailReason::RouteMismatch,
         FailReason::WireTimeout,
         FailReason::NoRoute,
         FailReason::NeedsWire,
@@ -153,7 +157,8 @@ fn shared(lang: Lang) -> Value {
             "openWhenWired": lang.t(T::OpenWhenWired),
             "waiting": lang.t(T::Waiting),
             "returnToScreen": lang.t(T::ReturnToScreen),
-            "switchToWired": lang.t(T::SwitchToWired),
+            "recover": lang.t(T::Recover),
+            "confirmClosed": lang.t(T::ConfirmClosed),
             "searchAgain": lang.t(T::SearchAgain),
             "tryAgain": lang.t(T::TryAgain),
             "whichOne": lang.t(T::WhichOne),
@@ -179,7 +184,7 @@ fn shared(lang: Lang) -> Value {
         "tunnelProblems": table(&TUNNEL_PROBLEMS, |p| lang.tunnel_problem(p).into()),
         "useNow": table(&LINKS, |l| lang.use_now(l).into()),
         "useOnce": table(&LINKS, |l| lang.use_once(l).into()),
-        "continueOn": table(&LINKS, |l| lang.continue_on(l).into()),
+
         "services": table(&Service::ALL, |s| lang.service(s).into()),
         "reasons": table(&REASONS, |r| lang.reason(r).into()),
         "failures": table(&Service::ALL, |s| table(&FAILURES, |r| lang.failure(s, r).into())),

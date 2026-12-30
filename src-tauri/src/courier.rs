@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use vncue_core::engine::Sending;
 use vncue_core::parcel::{Ready, Target, Trouble};
 use vncue_core::text::Lang;
+use vncue_core::view::SendState;
 use vncue_macos::power::Awake;
 
 use crate::parcel::{self, Load, Stop};
@@ -257,7 +258,16 @@ impl Courier {
     }
 
     fn tell(&self) {
-        let shown = |s: &Status| Sending { pair: s.pair.clone(), percent: s.percent(), failed: s.failed(), queued: s.queued };
+        let shown = |s: &Status| Sending {
+            pair: s.pair.clone(),
+            percent: s.percent(),
+            state: match s.stage {
+                Stage::Paused => SendState::Paused,
+                Stage::Failed(_) => SendState::Failed,
+                _ => SendState::Sending,
+            },
+            queued: s.queued,
+        };
         let now = self.0.status.borrow().as_ref().filter(|s| s.busy() || s.failed()).map(shown);
         (self.0.tell)(now);
     }
