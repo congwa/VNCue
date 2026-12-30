@@ -321,7 +321,11 @@ pub fn icon_line(c: &Card, theme: &Theme, frame: NSRect) {
         Phase::Done => (theme.green, 1.0),
         _ => return,
     };
-    let scale = frame.size.width / 32.0;
+    let scale = frame.size.height / 22.0;
+    // 正在被控制时图标换成带文字的，左右也相反，不在上面画进度。
+    if frame.size.width > 33.0 * scale {
+        return;
+    }
     let y = frame.origin.y + frame.size.height / 2.0;
     let path = NSBezierPath::bezierPath();
     path.moveToPoint(NSPoint::new(frame.origin.x + 9.0 * scale, y));

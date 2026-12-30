@@ -1,21 +1,22 @@
 //! 菜单栏图标与原生菜单。菜单展开期间不重排，只在原位更新文字。
 
-use crate::glyph;
 use crate::runtime::Handle;
+use crate::{glyph, pill};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, ContextMenu, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker};
+use objc2::runtime::NSObjectProtocol;
+use objc2::{AnyThread, MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
-    NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification, NSMenuItem, NSMenuItemBadge,
+    NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
+    NSImage, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification, NSMenuItem, NSMenuItemBadge,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNotificationCenter, NSSize, NSString};
 use std::cell::RefCell;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::image::Image;
@@ -37,6 +38,8 @@ struct Shown {
     waiting: Option<Vec<Entry>>,
     icon: Option<(Glyph, bool)>,
     title: Option<String>,
+    /// 被控制时画在图标里的延迟，其他时候为空。
+    pill: Option<String>,
     tooltip: String,
     animation: Option<async_runtime::JoinHandle<()>>,
 }
@@ -77,6 +80,8 @@ pub struct Tray {
     shown: Mutex<Shown>,
     tracking: AtomicBool,
     reduce_motion: AtomicBool,
+    /// 正在显示第几帧。
+    at: AtomicUsize,
     /// 锁屏时看不到菜单栏，动画暂停。
     locked: AtomicBool,
 }
@@ -86,6 +91,8 @@ thread_local! {
     static CURRENT: RefCell<Option<(Menu, Retained<NSMenu>)>> = const { RefCell::new(None) };
     /// 当前状态的一轮画面，只生成一次，播放时直接切换。
     static FRAMES: RefCell<Vec<Retained<NSImage>>> = const { RefCell::new(Vec::new()) };
+    /// 正在被控制时，图标部分的一轮画面。延迟变化时只换文字，动画接着播放。
+    static WHITE: RefCell<Vec<Retained<NSImage>>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Tray {
@@ -101,9 +108,15 @@ impl Tray {
             tracking: AtomicBool::new(false),
             reduce_motion: AtomicBool::new(vncue_macos::open::reduce_motion()),
             locked: AtomicBool::new(false),
+            at: AtomicUsize::new(0),
         });
         tray.observe(handle);
-        tray.with_button(|button| crate::dropzone::attach(button, MainThreadMarker::from(button)));
+        tray.with_button(|button| {
+            // 数字等宽，延迟变化时旁边的图标不会跟着晃。
+            let size = NSFont::systemFontSize();
+            button.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(size, unsafe { NSFontWeightRegular })));
+            crate::dropzone::attach(button, MainThreadMarker::from(button));
+        });
         Ok(tray)
     }
 
@@ -124,17 +137,26 @@ impl Tray {
     pub fn apply(self: &Arc<Self>, s: &Snapshot) {
         let model = menu::build(s);
         let moving = s.settings.icon_animation && !self.reduce_motion.load(Ordering::Relaxed) && !self.locked.load(Ordering::Relaxed);
-        let title = s.settings.menu_bar_latency.then_some(s.icon_latency_ms).flatten().map(|ms| format!(" {}", format_ms(ms)));
+        // 正在使用时总是显示延迟，平时按设置。
+        let latency = s.icon_latency_ms.filter(|_| s.settings.menu_bar_latency || s.icon.is_live()).map(format_ms);
+        let (title, pill) =
+            if s.icon.is_watched() { (None, Some(latency.unwrap_or_default())) } else { (latency.map(|ms| format!(" {ms}")), None) };
         let tooltip = menu::tooltip(s);
         let mut shown = self.lock();
+        let resized = shown.pill != pill;
         if shown.icon != Some((s.icon, moving)) {
             shown.icon = Some((s.icon, moving));
             if let Some(old) = shown.animation.take() {
                 old.abort();
             }
-            shown.animation = self.animate(s.icon, moving);
+            shown.animation = self.animate(s.icon, moving, pill.clone());
+        } else if let Some(text) = pill.clone().filter(|_| resized) {
+            let tray = self.clone();
+            on_main(move || tray.relabel(&text));
         }
-        if shown.title != title {
+        shown.pill = pill;
+        // 图标变宽变窄后也要设一次，点击区域才会跟着更新。
+        if shown.title != title || resized {
             shown.title = title.clone();
             let icon = self.icon.clone();
             on_main(move || drop(icon.set_title(title)));
@@ -161,13 +183,21 @@ impl Tray {
     }
 
     /// 每个状态都循环播放，直到状态改变。不播放时只显示静态图标，不创建计时器。
-    fn animate(self: &Arc<Self>, glyph: Glyph, moving: bool) -> Option<async_runtime::JoinHandle<()>> {
+    fn animate(self: &Arc<Self>, glyph: Glyph, moving: bool, pill: Option<String>) -> Option<async_runtime::JoinHandle<()>> {
         let frames = if moving { glyph::cycle(glyph) } else { vec![glyph::still(glyph)] };
         // 这里可能持有锁，所有主线程操作都只排队、不等待。
         let tray = self.clone();
-        on_main(move || {
-            FRAMES.set(frames.iter().map(|f| template(f)).collect());
-            tray.show(0);
+        on_main(move || match pill {
+            Some(text) => {
+                WHITE.set(frames.iter().map(|f| white(f)).collect());
+                tray.at.store(0, Ordering::Relaxed);
+                tray.relabel(&text);
+            }
+            None => {
+                WHITE.take();
+                FRAMES.set(frames.iter().map(|f| template(f)).collect());
+                tray.show(0);
+            }
         });
         if !moving {
             return None;
@@ -186,8 +216,15 @@ impl Tray {
         }))
     }
 
+    /// 换上新的延迟，停在原来那一帧。只在主线程调用。
+    fn relabel(&self, text: &str) {
+        FRAMES.set(WHITE.with_borrow(|white| white.iter().map(|f| pill::image(f.clone(), text)).collect()));
+        self.show(self.at.load(Ordering::Relaxed));
+    }
+
     /// 切到第 `n` 帧，超出一轮时从头循环。只在主线程调用。
     fn show(&self, n: usize) {
+        self.at.store(n, Ordering::Relaxed);
         self.with_button(move |button| {
             let image = FRAMES.with_borrow(|frames| frames.get(n % frames.len().max(1)).cloned());
             if image.is_some() {
@@ -280,6 +317,18 @@ fn image(pixels: Vec<u8>) -> Image<'static> {
 
 /// 由系统配色的模板图片，尺寸与 [`image`] 一致。
 fn template(pixels: &[u8]) -> Retained<NSImage> {
+    let image = bitmap(pixels);
+    image.setTemplate(true);
+    image
+}
+
+/// 同样的形状，画成白色。
+fn white(pixels: &[u8]) -> Retained<NSImage> {
+    // 颜色已经乘过不透明度，白色的三个分量就等于它。
+    bitmap(&pixels.chunks(4).flat_map(|p| [p[3]; 4]).collect::<Vec<_>>())
+}
+
+fn bitmap(pixels: &[u8]) -> Retained<NSImage> {
     let (w, h) = (glyph::WIDTH as isize, glyph::HEIGHT as isize);
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(glyph::POINTS.0 as f64, glyph::POINTS.1 as f64));
     let rep = unsafe {
@@ -292,7 +341,6 @@ fn template(pixels: &[u8]) -> Retained<NSImage> {
         unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), rep.bitmapData(), pixels.len()) };
         image.addRepresentation(&rep);
     }
-    image.setTemplate(true);
     image
 }
 
@@ -379,11 +427,21 @@ fn bold(text: &str) -> Retained<NSAttributedString> {
 fn dress(ns: &NSMenuItem, item: &Item, _: MainThreadMarker) {
     let image = item.symbol.and_then(|s| NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(s), None));
     ns.setImage(image.as_deref());
+    // 更早的系统没有这一行，写到右侧，信息不少。
+    let stacked = ns.respondsToSelector(sel!(setSubtitle:));
+    if stacked {
+        ns.setSubtitle(item.detail.as_deref().map(NSString::from_str).as_deref());
+    }
     let badge = item
         .badge
-        .as_deref()
+        .iter()
+        .chain(item.detail.iter().filter(|_| !stacked))
+        .map(String::as_str)
         .filter(|b| !b.is_empty())
-        .map(|b| NSMenuItemBadge::initWithString(NSMenuItemBadge::alloc(), &NSString::from_str(b)));
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let badge =
+        Some(badge).filter(|b| !b.is_empty()).map(|b| NSMenuItemBadge::initWithString(NSMenuItemBadge::alloc(), &NSString::from_str(&b)));
     ns.setBadge(badge.as_deref());
 }
 
@@ -410,6 +468,73 @@ mod tests {
                 let alpha = read.colorAtX_y(x, y).expect("在画面内").alphaComponent();
                 assert!((alpha * 255.0 - f64::from(pixel[3])).abs() < 1.5, "({x}, {y})");
             }
+        }
+    }
+
+    /// 每种状态在深浅两种菜单栏上各画一排。设了 `VNCUE_ICON_SHOTS` 时存成图片，供人查看。
+    #[test]
+    fn every_state_can_be_drawn_on_both_menu_bars() {
+        use objc2::runtime::Bool;
+        use objc2_app_kit::{NSBezierPath, NSBitmapImageFileType, NSCompositingOperation, NSRectFillUsingOperation};
+        use objc2_foundation::{NSPoint, NSRect};
+        let live = [Glyph::UsingWired, Glyph::UsingWireless, Glyph::WatchedWired, Glyph::WatchedWireless];
+        let rest = [Glyph::Wired, Glyph::Wireless, Glyph::Opening, Glyph::Attention];
+        let at = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        let (cell, row) = (110.0, 30.0);
+        let shots: Vec<(Glyph, Retained<NSImage>)> = live
+            .into_iter()
+            .chain(rest)
+            .flat_map(|g| {
+                let cycle = glyph::cycle(g);
+                [0, 5, 11, cycle.len() / 2]
+                    .map(|i| &cycle[i % cycle.len()])
+                    .map(|f| {
+                        let text = if matches!(g, Glyph::WatchedWired) { "0.5 ms" } else { "46 ms" };
+                        (g, if g.is_watched() { pill::image(white(f), text) } else { template(f) })
+                    })
+                    .to_vec()
+            })
+            .collect();
+        for (g, image) in &shots {
+            let wide = image.size().width > 60.0;
+            assert_eq!((wide, image.isTemplate()), (g.is_watched(), !g.is_watched()), "{g:?}");
+        }
+        let bare = pill::image(white(&glyph::still(Glyph::WatchedWired)), "").size().width;
+        assert!(bare < 40.0, "没有延迟时不留空位：{bare}");
+        let sheet = NSSize::new(cell * 8.0, row * 8.0);
+        let draw = RcBlock::new(move |_: NSRect| {
+            for (i, (_, image)) in shots.iter().enumerate() {
+                for dark in [true, false] {
+                    let (x, y) = ((i % 4) as f64 * cell + if dark { 0.0 } else { cell * 4.0 }, (i / 4) as f64 * row);
+                    let tone = move |v: f64| NSColor::colorWithSRGBRed_green_blue_alpha(v, v, v, 1.0);
+                    tone(if dark { 0.12 } else { 0.9 }).setFill();
+                    NSBezierPath::bezierPathWithRect(at(x, y, cell, row)).fill();
+                    let place = at(x + 6.0, y + 4.0, image.size().width, image.size().height);
+                    let shape = image.clone();
+                    let tinted = RcBlock::new(move |r: NSRect| {
+                        shape.drawInRect(r);
+                        if shape.isTemplate() {
+                            tone(if dark { 1.0 } else { 0.0 }).setFill();
+                            NSRectFillUsingOperation(r, NSCompositingOperation::SourceIn);
+                        }
+                        Bool::YES
+                    });
+                    NSImage::imageWithSize_flipped_drawingHandler(image.size(), false, &tinted).drawInRect(place);
+                }
+            }
+            Bool::YES
+        });
+        let image = NSImage::imageWithSize_flipped_drawingHandler(sheet, true, &draw);
+        let big = RcBlock::new(move |r: NSRect| {
+            image.drawInRect(r);
+            Bool::YES
+        });
+        let image = NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(sheet.width * 2.0, sheet.height * 2.0), false, &big);
+        let bitmap = NSBitmapImageRep::imageRepWithData(&image.TIFFRepresentation().unwrap()).unwrap();
+        let png = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }.unwrap();
+        assert!(png.len() > 5_000);
+        if let Some(dir) = std::env::var_os("VNCUE_ICON_SHOTS") {
+            std::fs::write(std::path::Path::new(&dir).join("icons.png"), png.to_vec()).unwrap();
         }
     }
 

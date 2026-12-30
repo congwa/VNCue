@@ -29,6 +29,10 @@ Once paired, the other Mac's running dev servers are in the menu too. Click one 
 | Blinking broken line | Disconnected |
 | Dimmed, no line | Offline |
 | Blinking exclamation mark | Needs attention |
+| Display on the right filled in, with a moving pointer | Controlling another Mac. The line is the same as for wired and wireless |
+| Blue background, display on the left filled in, with a moving pointer | This Mac is being controlled |
+
+This Mac is always on the left of the icon. While you control a Mac or are being controlled, the live latency is shown next to it. To see latency all the time, turn on Always show latency in menu bar in Settings › Advanced.
 
 The icon is always moving. It stays still when Reduce Motion is on in macOS. You can also turn off the animation in Settings › Advanced.
 
@@ -40,9 +44,15 @@ Screen Sharing only connects to the other Mac directly, preferring a data cable,
 - **Just plugged in**. Choose Open When Connected. In automatic mode the wired preference interval runs first, then direct Wi-Fi is eligible. An ordinary request waits up to 30 seconds for a usable address. Stop Waiting leaves file transfers alone. Open When Plugged In waits until a cable is ready or you cancel.
 - **Open on every plug-in**: turn on Open when plugged in on the Mac's page. The switch appears once you pair and is already on. Turn it off if you don't want it. VNCue first checks that it's the same Mac. If it can't, it tries a few more times and then only notifies you. Your screen must be unlocked.
 
-Network Connected means VNCue saw a TCP connection to the peer. Check login, unlock and control in Screen Sharing. Plugging in a cable leaves an existing Wi-Fi session in place.
+In Use means VNCue saw a TCP connection to the peer. Under the name, the menu shows the link in use and its live latency. Check login, unlock and control in Screen Sharing. Plugging in a cable leaves an existing Wi-Fi session in place.
 
 After an interruption, choose Restore Screen Sharing once. VNCue waits for the original connection. If prompted, choose View Screen Sharing and check that Mac’s window. Only choose I Closed the Window, Reconnect after closing it yourself. VNCue checks again and leaves other windows alone.
+
+## When this Mac is controlled
+
+When another Mac controls this one with Screen Sharing, VNCue notifies you, the menu bar icon gets a blue background, and the top of the menu shows who it is, the link and the live latency. The other Mac doesn't need VNCue. Saved and nearby Macs are shown by name, others by address. It goes back to normal a few seconds after they disconnect.
+
+To disconnect the other Mac, use the system's Screen Sharing icon in the menu bar.
 
 ## Settings for a Mac
 

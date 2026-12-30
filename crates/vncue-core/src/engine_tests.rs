@@ -3178,3 +3178,149 @@ fn local_and_indirect_targets_are_never_screen_handoffs() {
         assert_eq!(handoff::url(&path, None, None), None);
     }
 }
+
+// ---- 正在使用时的延迟，以及被控制 ----
+
+/// 一次读数：谁在看这台 Mac，以及各处的耗时（微秒）。
+fn live(s: &mut Sim, viewers: &[(&str, u32)], echoes: &[(&str, u32, u64)]) {
+    let viewers = Some(viewers.iter().map(|(a, i)| Viewer { remote: ip(a), ifindex: *i }).collect());
+    let echoes = echoes.iter().map(|(a, i, micros)| Echo { addr: ip(a), ifindex: *i, micros: *micros }).collect();
+    s.send(Event::Live { viewers, echoes });
+}
+
+/// 连着 Wi-Fi 上的那台。
+fn in_use() -> Sim {
+    let mut s = one();
+    s.observe("192.168.1.20", WIFI);
+    s
+}
+
+fn row(s: &Sim, label: &str) -> (Option<String>, Option<String>) {
+    let item = find(&s.menu(), label).unwrap_or_else(|| panic!("菜单里没有 {label}"));
+    (item.badge, item.detail)
+}
+
+fn text(s: &str) -> Option<String> {
+    Some(s.into())
+}
+
+#[test]
+fn a_session_in_use_shows_its_link_and_live_latency() {
+    let mut s = one();
+    s.wire(0);
+    s.plug();
+    s.wire(0);
+    s.run(3_000);
+    assert_eq!((s.snap().icon, s.e.live_targets()), (Glyph::Wired, vec![]), "只是就绪，没有在用");
+    s.observe("169.254.2.1", USB);
+    assert_eq!((s.snap().icon, s.e.live_targets()), (Glyph::UsingWired, vec![(ip("169.254.2.1"), USB)]));
+    live(&mut s, &[], &[("169.254.2.1", USB, 500)]);
+    assert_eq!(s.snap().icon_latency_ms, Some(0.5));
+    assert_eq!(row(&s, "查看屏幕共享").1, text("USB 直连 · 0.5 ms"));
+    // 新的读数会反映出来，但不会一下跳过去。
+    live(&mut s, &[], &[("169.254.2.1", USB, 900)]);
+    assert_eq!(row(&s, "查看屏幕共享").1, text("USB 直连 · 0.7 ms"));
+    let used = s.dev("d1").routes.into_iter().find(|r| r.in_use).unwrap();
+    assert_eq!(used.latency_ms, Some(0.7), "线路菜单里是同一个数");
+}
+
+#[test]
+fn several_devices_show_the_link_under_the_one_in_use() {
+    let mut s = Sim::with_devices(&["客厅的 Mac mini", "书房的 MacBook Pro"]);
+    s.on_wifi(0);
+    s.on_wifi(1);
+    s.run(2_000);
+    s.observe("192.168.1.21", WIFI);
+    live(&mut s, &[], &[("192.168.1.21", WIFI, 46_000)]);
+    assert_eq!(row(&s, "书房的 MacBook Pro"), (text("使用中"), text("Wi‑Fi · 46 ms")));
+    assert_eq!(row(&s, "客厅的 Mac mini").1, None);
+    // 图标跟着正在用的那台，不是默认设备。
+    let snap = s.snap();
+    assert_eq!((snap.icon, snap.icon_latency_ms), (Glyph::UsingWireless, Some(46.0)));
+    assert_eq!(menu::tooltip(&snap), "VNCue，书房的 MacBook Pro，使用中，Wi‑Fi");
+}
+
+#[test]
+fn latency_that_stops_arriving_goes_back_to_the_last_test() {
+    let mut s = in_use();
+    let tested = s.dev("d1").latency_ms;
+    live(&mut s, &[], &[("192.168.1.20", WIFI, 9_000)]);
+    assert_eq!(s.dev("d1").latency_ms, Some(9.0));
+    s.run(FRESH_ENOUGH);
+    live(&mut s, &[], &[]);
+    assert_eq!(s.dev("d1").latency_ms, tested);
+}
+const FRESH_ENOUGH: Millis = 11_000;
+
+#[test]
+fn being_controlled_is_shown_without_any_saved_mac() {
+    let mut s = Sim::new(Prefs::default());
+    s.ifaces(vec![wifi(), usb()]);
+    live(&mut s, &[("192.168.1.24", WIFI)], &[]);
+    let snap = s.snap();
+    assert_eq!((snap.icon, snap.icon_latency_ms), (Glyph::WatchedWireless, None));
+    assert_eq!(s.notices.last().unwrap().title, "192.168.1.24 正在通过 Wi‑Fi 控制这台 Mac");
+    assert_eq!(row(&s, "192.168.1.24"), (text("控制中"), text("Wi‑Fi")));
+    assert!(!s.e.may_ping(), "没有本地网络权限时不主动发包");
+    live(&mut s, &[("192.168.1.24", WIFI)], &[("192.168.1.24", WIFI, 48_000)]);
+    assert_eq!(row(&s, "192.168.1.24").1, text("Wi‑Fi · 48 ms"));
+    assert_eq!(s.notices.len(), 1, "只在开始时通知一次");
+    live(&mut s, &[], &[]);
+    assert_eq!((s.snap().viewers, s.snap().icon), (vec![], Glyph::Offline));
+    assert_eq!(s.withdrawn, ["watched-192.168.1.24"]);
+}
+
+#[test]
+fn a_saved_mac_is_named_and_shown_first() {
+    let mut s = in_use();
+    live(&mut s, &[("192.168.1.20", WIFI)], &[("192.168.1.20", WIFI, 40_000)]);
+    let entries = s.menu();
+    assert!(matches!(&entries[0], Entry::Title(t) if t.label == "正在控制这台 Mac"));
+    assert!(
+        matches!(&entries[1], Entry::Item(i) if i.label == "我的 Mac mini" && i.command == s.notices.last().map(|n| n.command.clone()))
+    );
+    // 互相控制时，先告诉用户自己正在被控制。
+    assert_eq!(s.snap().icon, Glyph::WatchedWireless);
+    // 同一台从两条线路连着，只列一行，写更好的那条。
+    s.plug();
+    s.wire(0);
+    live(&mut s, &[("192.168.1.20", WIFI), ("169.254.2.1", USB)], &[]);
+    let viewers = s.snap().viewers;
+    assert_eq!((viewers.len(), viewers[0].link), (1, Some(Link::Usb)));
+}
+
+#[test]
+fn a_brief_interruption_does_not_notify_again() {
+    let mut s = in_use();
+    let watched = |s: &Sim| s.notices.iter().filter(|n| n.id.starts_with("watched")).count();
+    let there = [("192.168.1.24", WIFI)];
+    live(&mut s, &there, &[]);
+    live(&mut s, &[], &[]);
+    s.run(20_000);
+    live(&mut s, &there, &[]);
+    assert_eq!(watched(&s), 1);
+    live(&mut s, &[], &[]);
+    s.run(61_000);
+    live(&mut s, &there, &[]);
+    assert_eq!(watched(&s), 2, "隔了很久再连上是新的一次");
+}
+
+#[test]
+fn a_viewer_through_a_tunnel_has_no_address_or_latency() {
+    let mut s = in_use();
+    live(&mut s, &[("127.0.0.1", 1)], &[("127.0.0.1", 1, 100)]);
+    assert_eq!(row(&s, "经隧道连接的 Mac"), (text("控制中"), None));
+    assert_eq!(s.snap().icon_latency_ms, None);
+}
+
+#[test]
+fn a_failed_reading_is_not_taken_as_nobody() {
+    let mut s = in_use();
+    live(&mut s, &[("192.168.1.24", WIFI)], &[]);
+    let miss = |s: &mut Sim| s.send(Event::Live { viewers: None, echoes: vec![] });
+    miss(&mut s);
+    miss(&mut s);
+    assert_eq!(s.snap().viewers.len(), 1);
+    miss(&mut s);
+    assert!(s.snap().viewers.is_empty(), "一直读不到就不再声称有人在控制");
+}

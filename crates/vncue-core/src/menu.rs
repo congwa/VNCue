@@ -4,7 +4,7 @@ use crate::command::{Command, Page, TunnelCommand, Via};
 use crate::model::{Link, RoutePolicy, Service};
 use crate::prefs::DeviceIcon;
 use crate::text::{Lang, T, format_ms};
-use crate::view::{Access, DeviceView, Glyph, OfferView, Primary, RouteState, Secondary, SessionView, Snapshot, UpdateState};
+use crate::view::{Access, DeviceView, Glyph, OfferView, Primary, RouteState, Secondary, SessionView, Snapshot, UpdateState, ViewerView};
 use serde::Serialize;
 
 /// 主菜单最多直接列出的设备数。超过时只列四台，另给全部列表。
@@ -17,6 +17,8 @@ pub struct Item {
     pub label: String,
     /// SF Symbols 名称。
     pub symbol: Option<&'static str>,
+    /// 名称下面的一行小字：正在用的线路和延迟。
+    pub detail: Option<String>,
     /// 右侧的延迟或状态。
     pub badge: Option<String>,
     pub shortcut: Option<String>,
@@ -46,6 +48,11 @@ impl Item {
 
     fn badge(mut self, badge: Option<String>) -> Self {
         self.badge = badge;
+        self
+    }
+
+    fn detail(mut self, detail: Option<String>) -> Self {
+        self.detail = detail;
         self
     }
 
@@ -102,7 +109,12 @@ fn primary_item(s: &Snapshot, d: &DeviceView) -> Item {
         item.shortcut = s.settings.shortcut.clone();
     }
     item.command = d.action.clone();
-    item
+    item.detail(live(lang, d))
+}
+
+/// 正在使用时的线路和延迟，其他时候已经写在右侧。
+fn live(lang: Lang, d: &DeviceView) -> Option<String> {
+    d.in_use().then(|| lang.live(d.link, d.latency_ms)).flatten()
 }
 
 fn secondary_item(s: &Snapshot, d: &DeviceView) -> Option<Item> {
@@ -238,7 +250,31 @@ fn window_retry(s: &Snapshot) -> Option<Entry> {
     s.facts.window_failed.then(|| Entry::Item(Item::new(lang.t(T::ReopenWindow), "exclamationmark.triangle").run(show(Page::Home, None))))
 }
 
+/// 谁在控制这台 Mac，放在最上面。认识的点了看设备，不认识的去共享设置。
+fn watched_rows(s: &Snapshot) -> Vec<Entry> {
+    let lang = s.facts.lang;
+    if s.viewers.is_empty() {
+        return vec![];
+    }
+    let row = |v: &ViewerView| {
+        let command = match &v.device {
+            Some(id) => show(Page::Device, Some(id)),
+            None => Command::OpenSharingSettings,
+        };
+        let item = Item::new(v.name.clone(), icon_symbol(v.icon)).run(command);
+        Entry::Item(item.detail(lang.live(v.link, v.latency_ms)).badge(Some(lang.t(T::Watching).into())))
+    };
+    let title = Entry::Title(Item { label: lang.t(T::WatchedTitle).into(), ..Default::default() });
+    [title].into_iter().chain(s.viewers.iter().map(row)).chain([Entry::Separator]).collect()
+}
+
 pub fn build(s: &Snapshot) -> Vec<Entry> {
+    let mut out = watched_rows(s);
+    out.extend(main_rows(s));
+    out
+}
+
+fn main_rows(s: &Snapshot) -> Vec<Entry> {
     let lang = s.facts.lang;
     let denied = s.access == Access::Denied;
     if denied || s.devices.is_empty() {
@@ -314,7 +350,7 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
     let lang = s.facts.lang;
     let reachable = |d: &DeviceView| d.glyph != Glyph::Offline || matches!(d.primary, Primary::OpenWhenWired { .. });
     let row = |d: &DeviceView| {
-        let mut item = Item::new(d.label(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d)));
+        let mut item = Item::new(d.label(), icon_symbol(d.config.icon)).badge(Some(status_text(lang, d))).detail(live(lang, d));
         if reachable(d) {
             item.command = d.action.clone();
         }
@@ -352,8 +388,15 @@ fn list(s: &Snapshot, devices: &[DeviceView]) -> Vec<Entry> {
 /// 图标的可读名称。
 pub fn tooltip(s: &Snapshot) -> String {
     let lang = s.facts.lang;
+    if let Some(v) = s.viewers.first() {
+        return format!("VNCue，{}", lang.watched(&v.name, v.link));
+    }
     if s.access == Access::Denied {
         return format!("VNCue，{}", lang.t(T::NeedsAccess));
+    }
+    let using = s.devices.iter().find(|d| s.icon.is_live() && d.in_use());
+    if let Some((d, link)) = using.and_then(|d| Some((d, d.link?))) {
+        return format!("VNCue，{}，{}，{}", d.label(), status_text(lang, d), lang.link(link));
     }
     match s.devices.iter().find(|d| d.is_default) {
         Some(d) => format!("VNCue，{}，{}", d.label(), status_text(lang, d)),

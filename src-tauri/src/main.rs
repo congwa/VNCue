@@ -8,6 +8,7 @@ mod dropzone;
 mod glyph;
 mod pairing;
 mod parcel;
+mod pill;
 mod runtime;
 #[cfg(feature = "selftest")]
 mod selftest;

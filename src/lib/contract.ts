@@ -108,7 +108,7 @@ export type Reason = "direct" | "wired" | "wifiNoWire" | "wifiWireDown" | "tails
 
 export type Lang = "zh" | "en";
 
-export type Glyph = "wired" | "wireless" | "identifying" | "opening" | "dropped" | "offline" | "attention";
+export type Glyph = "wired" | "wireless" | "identifying" | "opening" | "dropped" | "offline" | "attention" | "usingWired" | "usingWireless" | "watchedWired" | "watchedWireless";
 
 export type Access = "unknown" | "granted" | "denied";
 
@@ -244,6 +244,16 @@ tunnel: TunnelView | null, pairing: PairingView | null,
  */
 routes: Array<RouteView>, reason: Reason, };
 
+export type ViewerView = {
+/**
+ * 认不出是哪台时为它的地址。
+ */
+name: string,
+/**
+ * 收藏过的设备。
+ */
+device: string | null, icon: DeviceIcon, link: Link | null, latencyMs: number | null, };
+
 export type NearbyView = { host: string, name: string, icon: DeviceIcon, link: Link | null, latencyMs: number | null, services: Array<Service>, };
 
 export type Point = { at: number, link: Link,
@@ -284,7 +294,11 @@ export type FingerprintView = { "kind": "scanning", device: string, } | { "kind"
  */
 elsewhere: boolean, } | { "kind": "failed", device: string, };
 
-export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, sending: SendingView | null, };
+export type Snapshot = { version: number, now: number, access: Access, searching: boolean, icon: Glyph, iconLatencyMs: number | null,
+/**
+ * 正在控制这台 Mac 的设备。
+ */
+viewers: Array<ViewerView>, devices: Array<DeviceView>, defaultDevice: string | null, nearby: Array<NearbyView>, settings: Settings, facts: Facts, tailnet: TailnetState, fingerprint: FingerprintView | null, diagnosis: Diagnosis | null, sending: SendingView | null, };
 
 export type Push = { window: number, seq: number, body: PushBody, };
 
